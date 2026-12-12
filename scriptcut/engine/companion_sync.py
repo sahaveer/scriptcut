@@ -27,6 +27,7 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from scriptcut.engine import encoders
 from scriptcut.engine.audio_mastering import FFMPEG_BIN
 from scriptcut.engine.video_assembler import align_to_frames
 
@@ -853,7 +854,7 @@ def _render_video_chunk(
             *v_encoder_args,
             str(chunk_path),
         ]
-        _run_with_x265_fallback(cmd, v_encoder_args, bitrate_args, enc_pix_fmt, gop_size)
+        _run_with_encoder_fallback(cmd, v_encoder_args, bitrate_args, enc_pix_fmt, gop_size)
         return
 
     if scr_s < 0.0:
@@ -867,7 +868,7 @@ def _render_video_chunk(
                 *v_encoder_args,
                 str(chunk_path),
             ]
-            _run_with_x265_fallback(cmd, v_encoder_args, bitrate_args, enc_pix_fmt, gop_size)
+            _run_with_encoder_fallback(cmd, v_encoder_args, bitrate_args, enc_pix_fmt, gop_size)
             return
         seek_s = 0.0
         vf = (
@@ -902,27 +903,50 @@ def _render_video_chunk(
         *v_encoder_args,
         str(chunk_path),
     ]
-    _run_with_x265_fallback(cmd, v_encoder_args, bitrate_args, enc_pix_fmt, gop_size)
+    _run_with_encoder_fallback(cmd, v_encoder_args, bitrate_args, enc_pix_fmt, gop_size)
 
 
-def _run_with_x265_fallback(
+def _run_with_encoder_fallback(
     cmd: List[str],
     v_encoder_args: List[str],
     bitrate_args: List[str],
     enc_pix_fmt: str,
     gop_size: str,
 ) -> None:
+    """Run `cmd` (which encodes with hevc_nvenc); if that fails, retry with each later encoder of the
+    shared HEVC chain that this FFmpeg has. The shipped LGPL FFmpeg has no libx265, so the old
+    libx265 fallback failed on every PC without an NVIDIA GPU."""
     try:
         subprocess.run(cmd, check=True)
-    except subprocess.CalledProcessError:
+        return
+    except subprocess.CalledProcessError as exc:
+        last_error = exc
+    bitrate = 0
+    if "-b:v" in bitrate_args:
+        try:
+            bitrate = int(bitrate_args[bitrate_args.index("-b:v") + 1])
+        except (IndexError, ValueError):
+            bitrate = 0
+    v_idx = cmd.index("-c:v")
+    for enc in encoders.fallbacks(FFMPEG_BIN, after="hevc_nvenc", family="hevc"):
         fallback_cmd = list(cmd)
-        v_idx = fallback_cmd.index("-c:v")
-        fallback_cmd[v_idx:v_idx + len(v_encoder_args)] = [
-            "-c:v", "libx265", "-preset", "medium",
-            *bitrate_args,
-            "-pix_fmt", enc_pix_fmt, "-tag:v", "hvc1", "-g", gop_size,
-        ]
-        subprocess.run(fallback_cmd, check=True)
+        fallback_cmd[v_idx:v_idx + len(v_encoder_args)] = encoders.video_args(
+            enc, bitrate=bitrate, ten_bit=(enc_pix_fmt == "p010le"), gop=int(gop_size or 30),
+        )
+        try:
+            subprocess.run(fallback_cmd, check=True)
+            return
+        except subprocess.CalledProcessError as exc:
+            last_error = exc
+    raise last_error
+
+
+def _hvc1_tag_for(first_chunk: Optional[Path]) -> List[str]:
+    """`-tag:v hvc1` only when the encoded chunks are HEVC (a fallback encoder may have made H.264)."""
+    if first_chunk is None:
+        return ["-tag:v", "hvc1"]
+    codec = probe_media_specs(first_chunk, use_cache=False).get("codec_name")
+    return ["-tag:v", "hvc1"] if codec in ("hevc", "unknown", None) else []
 
 
 def assemble_companion_video(
@@ -1087,7 +1111,7 @@ def assemble_companion_video(
             cmd_concat.extend(["-map", "0:v:0", "-an"])
         cmd_concat.extend([
             "-c", "copy",
-            "-tag:v", "hvc1",
+            *_hvc1_tag_for(chunk_files[0] if chunk_files else None),
             "-movflags", "+faststart",
             str(out_p),
         ])
@@ -1262,7 +1286,7 @@ def _render_multipart_chunk(
             *v_encoder_args,
             str(chunk_path),
         ]
-        _run_with_x265_fallback(cmd_b, v_encoder_args, bitrate_args, enc_pix_fmt, gop_size)
+        _run_with_encoder_fallback(cmd_b, v_encoder_args, bitrate_args, enc_pix_fmt, gop_size)
 
     if piece.get("kind") == "blank" or not piece.get("has_screen_footage") or not piece.get("screen_path"):
         _emit_black()
@@ -1332,7 +1356,7 @@ def _render_multipart_chunk(
         *v_encoder_args,
         str(chunk_path),
     ]
-    _run_with_x265_fallback(cmd, v_encoder_args, bitrate_args, enc_pix_fmt, gop_size)
+    _run_with_encoder_fallback(cmd, v_encoder_args, bitrate_args, enc_pix_fmt, gop_size)
 
 
 def assemble_multipart_screen_video(
@@ -1529,7 +1553,7 @@ def assemble_multipart_screen_video(
             cmd_concat.extend(["-map", "0:v:0", "-an"])
         cmd_concat.extend([
             "-c", "copy",
-            "-tag:v", "hvc1",
+            *_hvc1_tag_for(chunk_files[0] if chunk_files else None),
             "-movflags", "+faststart",
             str(out_p),
         ])
@@ -1720,7 +1744,7 @@ def export_broll_deliverable(
                     *v_encoder_args,
                     str(part_p),
                 ]
-            _run_with_x265_fallback(cmd_b, v_encoder_args, br_args, enc_pix_fmt, gop_size)
+            _run_with_encoder_fallback(cmd_b, v_encoder_args, br_args, enc_pix_fmt, gop_size)
 
         with open(concat_txt, "w", encoding="utf-8") as f:
             for rp in rendered:
@@ -1728,7 +1752,7 @@ def export_broll_deliverable(
         subprocess.run([
             FFMPEG_BIN, "-y", "-v", "error",
             "-f", "concat", "-safe", "0", "-i", str(concat_txt),
-            "-c", "copy", "-tag:v", "hvc1", "-movflags", "+faststart",
+            "-c", "copy", *_hvc1_tag_for(rendered[0] if rendered else None), "-movflags", "+faststart",
             str(out_p),
         ], check=True)
     finally:
@@ -1953,7 +1977,7 @@ def _emit_solid_black_chunk(
         *v_encoder_args,
         str(chunk_path),
     ]
-    _run_with_x265_fallback(cmd_b, v_encoder_args, bitrate_args, enc_pix_fmt, gop_size)
+    _run_with_encoder_fallback(cmd_b, v_encoder_args, bitrate_args, enc_pix_fmt, gop_size)
 
 
 def _render_raw_camera_piece_chunk(
@@ -1995,7 +2019,7 @@ def _render_raw_camera_piece_chunk(
         *v_encoder_args,
         str(chunk_path),
     ]
-    _run_with_x265_fallback(cmd, v_encoder_args, bitrate_args, enc_pix_fmt, gop_size)
+    _run_with_encoder_fallback(cmd, v_encoder_args, bitrate_args, enc_pix_fmt, gop_size)
 
 
 def _render_timed_source_piece_chunk(
@@ -2082,7 +2106,7 @@ def _render_timed_source_piece_chunk(
         *v_encoder_args,
         str(chunk_path),
     ]
-    _run_with_x265_fallback(cmd, v_encoder_args, bitrate_args, enc_pix_fmt, gop_size)
+    _run_with_encoder_fallback(cmd, v_encoder_args, bitrate_args, enc_pix_fmt, gop_size)
 
 
 def _render_run_dialogue_audio(
@@ -2174,7 +2198,7 @@ def _mux_video_chunks_and_audio(
             cmd.extend(["-map", "0:v:0", "-an"])
         cmd.extend([
             "-c", "copy",
-            "-tag:v", "hvc1",
+            *_hvc1_tag_for(chunk_files[0] if chunk_files else None),
             "-movflags", "+faststart",
             str(output_video),
         ])
