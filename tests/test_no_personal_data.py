@@ -15,6 +15,8 @@ _ENCODED = [
     "UHljaGFybVByb2plY3Rz", "YXJhamVzcXVl", "a2FsbGF3YXk=", "bmF0ZWhlcms=",
 ]
 FORBIDDEN = [base64.b64decode(s).decode() for s in _ENCODED]
+# The public repo's own address (release mirror URLs) names its GitHub owner; that one prefix is allowed.
+ALLOWED = ["github.com/" + FORBIDDEN[0].lower() + "/scriptcut/"]
 BINARY = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".woff", ".woff2", ".ttf", ".mp4",
           ".mp3", ".wav", ".m4a", ".zip", ".exe", ".dll", ".pyc", ".npy"}
 
@@ -36,6 +38,8 @@ def test_no_personal_strings_in_repo():
     for name in repo_files():
         raw = (ROOT / name).read_text(encoding="utf-8", errors="replace")
         text = raw.lower()
+        for allowed in ALLOWED:
+            text = text.replace(allowed, "")
         for word in FORBIDDEN:
             # drive paths are matched exactly (so an ordinary "failed:" plus newline escape is not a drive);
             # everything else ignores case

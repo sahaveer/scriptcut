@@ -130,7 +130,9 @@ Each line: what was decided — why — what it costs if wrong.
   invalid YAML (`: ` starts a mapping). The run line is now quoted.
 - Push only `public-v1` (as the public repo's `main`), never `main`: `main` keeps the history with
   personal data. The GitHub account name that owns the repo is public too, so choose it with that in mind.
-- After publishing, add the public release mirror URL to `scriptcut/setup/manifest.json`.
+- 2026-12-13: release `deps-v1` on the public repo mirrors all six setup files (GitHub asset digests match the
+  pinned SHA-256). Each manifest `urls` list now has the release URL second, after the original source.
+  `test_no_personal_data` allows only the `github.com/<owner>/scriptcut/` prefix, since release URLs must name the owner.
 - Known nit: the UI tests rewrite `docs/screenshots/*.png` on every run.
 - 2026-12-12: the measured-layout caption burner (burned captions drawn from the Storyboard layout) landed
   in the paid Studio only. It is not part of the free core: there is no Storyboard here and the caption
