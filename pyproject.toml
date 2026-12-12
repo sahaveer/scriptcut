@@ -1,0 +1,10 @@
+[project]
+name = "scriptcut"
+version = "1.0.0"
+description = "Turn a talking-head recording into a clean first cut by editing its transcript."
+license = "Apache-2.0"
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-p no:cacheprovider"

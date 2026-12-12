@@ -1,0 +1,14 @@
+ScriptCut
+Copyright 2026 The ScriptCut authors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Third-party components downloaded at first run (not included in this repository):
+- FFmpeg (LGPL 2.1+ build from github.com/BtbN/FFmpeg-Builds). Source: https://ffmpeg.org
+- Whisper large-v3-turbo converted for CTranslate2 (MIT), via faster-whisper (MIT).
+- Python embeddable package (PSF License) and the Python packages in requirements.txt (from PyPI,
+  each under its own licence).
+
+Bundled with the UI:
+Inter typeface (scriptcut/web/fonts/) by The Inter Project Authors, licensed under the SIL Open Font License 1.1
+(see scriptcut/web/fonts/Inter-OFL.txt). Icon shapes follow the Lucide icon set (ISC licence).

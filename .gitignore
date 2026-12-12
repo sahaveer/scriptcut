@@ -1,0 +1,21 @@
+__pycache__/
+*.pyc
+.venv/
+.superpowers/
+.pytest_cache/
+.env
+.env.*
+.local/
+runtime/
+projects/
+uploads/
+temp/
+backups/
+build/
+dist/
+*.egg-info/
+*.drift.bak
+tests/fixtures/generated/
+
+# stray wheels (e.g. from reviewers installing tools)
+*.whl

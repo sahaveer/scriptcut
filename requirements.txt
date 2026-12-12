@@ -1,0 +1,11 @@
+# Runtime dependencies (pinned). Installed by scriptcut/bootstrap.ps1 with --only-binary=:all:
+fastapi==0.135.1
+starlette==0.52.1
+pydantic==2.12.5
+uvicorn==0.41.0
+numpy==2.4.3
+faster-whisper==1.2.1
+ctranslate2==4.7.1
+av==17.0.1
+tokenizers==0.22.2
+onnxruntime==1.24.3

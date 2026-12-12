@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>ScriptCut</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/app.css">
+  <script type="module" src="/js/app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="ScriptCut home">
+      <svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6h14M5 12h8M5 18h11" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><path d="M16 10l4 4" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>
+      <span>ScriptCut</span>
+    </a>
+    <nav aria-label="Steps"><ol id="stepper" class="stepper"></ol></nav>
+    <button type="button" id="help-btn" class="btn btn-ghost btn-icon" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)">
+      <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></svg>
+    </button>
+  </header>
+  <main id="app" tabindex="-1"></main>
+  <div id="help" class="help" role="dialog" aria-modal="false" aria-labelledby="help-h" hidden>
+    <h2 id="help-h">Keyboard shortcuts</h2>
+    <dl>
+      <dt><kbd>Space</kbd></dt><dd>Play or pause</dd>
+      <dt><kbd>Backspace</kbd></dt><dd>Cut the selected words</dd>
+      <dt><kbd>Enter</kbd></dt><dd>Bring the selected words back</dd>
+      <dt><kbd>Ctrl</kbd> <kbd>Z</kbd></dt><dd>Undo</dd>
+      <dt><kbd>Ctrl</kbd> <kbd>Y</kbd></dt><dd>Redo</dd>
+    </dl>
+    <p class="muted">Click a word to cut it. Drag across words to select several. Right-click a word to fix its spelling.</p>
+    <button type="button" class="btn btn-secondary">Close</button>
+  </div>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+</body>
+</html>
