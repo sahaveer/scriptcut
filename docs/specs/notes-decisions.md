@@ -115,14 +115,19 @@ Each line: what was decided — why — what it costs if wrong.
   removed in two later commits) and the author name and email of every commit. Publishing from a squashed
   orphan commit removes all of it; pick the public author identity at that point.
 
-## Publishing (2026-12-12; not pushed)
+## Publishing (2026-12-12; published)
 
 - Local branch `public-v1` is one parentless commit whose tree equals `main`, authored with the
   owner's chosen public identity. The forbidden list finds nothing in its tree or commit message.
   A fresh clone of it passes the full suite.
-- Rebuild it after any change on `main`, with the chosen public identity in `GIT_AUTHOR_NAME`,
-  `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME`, `GIT_COMMITTER_EMAIL`:
-  `git branch -f public-v1 $(git commit-tree "main^{tree}" -F <message file>)`
+- Published 2026-12-12: `public-v1` was pushed as the public repo's `main` (local remote `public`).
+  Do not rebuild or force-push it any more. For each later change on `main`, add one child commit with
+  the chosen public identity in `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME`,
+  `GIT_COMMITTER_EMAIL`:
+  `git branch -f public-v1 $(git commit-tree "main^{tree}" -p public-v1 -F <message file>)`, then
+  `git push public public-v1:main`.
+- The first push failed CI at parse time: an unquoted `--only-binary=:all: -r` in the workflow is
+  invalid YAML (`: ` starts a mapping). The run line is now quoted.
 - Push only `public-v1` (as the public repo's `main`), never `main`: `main` keeps the history with
   personal data. The GitHub account name that owns the repo is public too, so choose it with that in mind.
 - After publishing, add the public release mirror URL to `scriptcut/setup/manifest.json`.
