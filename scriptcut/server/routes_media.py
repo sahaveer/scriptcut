@@ -14,6 +14,7 @@ from fastapi import APIRouter, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
+from scriptcut import config, project_format
 from scriptcut.server import files
 from scriptcut.server.jobs import JobError, Jobs
 from scriptcut.server.routes_projects import check_id, studio_call
@@ -24,19 +25,29 @@ MAX_CHUNK = 8 * 1024 * 1024
 ASPECT_CANVAS = {"9:16": (1080, 1920), "16:9": (1920, 1080), "1:1": (1080, 1080)}
 
 _transcriber = None
+_transcriber_models_dir = None
 _transcriber_lock = threading.Lock()
+model_jobs_lock = threading.Lock()
 
 
 log = logging.getLogger(__name__)
 
 
-def transcriber():
+def transcriber(models_dir: Path | None = None):
+    global _transcriber, _transcriber_models_dir
+    models_dir = models_dir or config.paths().models
+    with _transcriber_lock:
+        if _transcriber is None or _transcriber_models_dir != models_dir:
+            from scriptcut.engine.transcriber import AudioTranscriber
+            _transcriber = AudioTranscriber(models_dir=models_dir)
+            _transcriber_models_dir = models_dir
+        return _transcriber
+
+
+def reset_transcriber() -> None:
     global _transcriber
     with _transcriber_lock:
-        if _transcriber is None:
-            from scriptcut.engine.transcriber import AudioTranscriber
-            _transcriber = AudioTranscriber()
-        return _transcriber
+        _transcriber = None
 
 
 class UploadStart(BaseModel):
@@ -46,6 +57,11 @@ class UploadStart(BaseModel):
 
 class FinishBody(BaseModel):
     aspect: Optional[Literal["9:16", "16:9", "1:1"]] = None
+
+
+class AssetBody(BaseModel):
+    revision: str = Field(max_length=64)
+    kind: str = Field(max_length=16)
 
 
 # ---------------------------------------------------------------- helpers
@@ -153,21 +169,32 @@ def cleanup_on_start(studio: Studio) -> None:
     shutil.rmtree(studio.paths.temp / "uploads", ignore_errors=True)
     shutil.rmtree(studio.paths.temp / "work", ignore_errors=True)
     referenced = set()
-    for meta_file in studio.paths.projects.glob("*.json"):
+    metas = []
+    for meta_file in studio.paths.projects.glob("*.json"):  # previous format, not migrated yet
         try:
-            meta = json.loads(meta_file.read_text(encoding="utf-8"))
+            metas.append(json.loads(meta_file.read_text(encoding="utf-8")))
         except (OSError, ValueError):
             continue
-        referenced.update(x for x in (meta.get("media_id"), meta.get("proxy_id"), *(meta.get("old_media") or [])) if x)
+    unreadable = False
+    with studio.lock:
+        for project_file in studio.paths.projects.glob("*" + project_format.SUFFIX):
+            try:
+                doc = project_format.read_document(project_file)
+            except (OSError, ValueError):
+                unreadable = True  # its media ids are unknown: keep every media folder this time
+                continue
+            metas.append(project_format.flat_meta(doc))
+            referenced.update(project_format.asset_media_ids(doc))
+    for meta in metas:
+        if isinstance(meta, dict):
+            referenced.update(x for x in (meta.get("media_id"), meta.get("proxy_id"), *(meta.get("old_media") or []))
+                              if x)
     trash = studio.paths.temp / "trash" / "orphans"
-    for folder in studio.paths.media.iterdir() if studio.paths.media.is_dir() else []:
+    for folder in studio.paths.media.iterdir() if studio.paths.media.is_dir() and not unreadable else []:
         if folder.is_dir() and valid_id(folder.name) and folder.name not in referenced:
             trash.mkdir(parents=True, exist_ok=True)
             shutil.move(str(folder), str(trash / folder.name))
-    for drift in studio.paths.projects.glob("*.drift"):
-        if not drift.with_suffix(".json").is_file():
-            trash.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(drift), str(trash / drift.name))
+    # Previous-format .drift files are never touched, even without their .json.
     for tmp in studio.paths.projects.glob("*.tmp"):
         tmp.unlink(missing_ok=True)
 
@@ -227,9 +254,8 @@ def build(app: FastAPI) -> APIRouter:
 
     @r.post("/uploads/{upload_id:path}/finish")
     def finish_upload(upload_id: str, body: FinishBody):
-        media_id, path, info = _take_upload(studio, upload_id)
-        kind = files.kind_of(info["filename"])
-        name = files.display_name(info["filename"])
+        if not files.is_source_media(_upload_info(studio, upload_id)["filename"]):
+            raise HTTPException(422, "Choose a video or audio file to start a project.")
 
         def run(report):
             report(0.02, "Preparing audio")
@@ -250,7 +276,7 @@ def build(app: FastAPI) -> APIRouter:
                 aspect = body.aspect or "9:16"
                 metadata = _canvas_meta(aspect, meta["duration"])
             report(0.05, "Listening to your audio")
-            result = transcriber().transcribe(str(path), progress=lambda f: report(0.05 + 0.8 * f))
+            result = transcriber(studio.paths.models).transcribe(str(path), progress=lambda f: report(0.05 + 0.8 * f))
             if not result.get("words"):
                 raise JobError("No speech was found in this recording.")
             report(0.86, "Finding pauses")
@@ -281,7 +307,13 @@ def build(app: FastAPI) -> APIRouter:
                     shutil.rmtree(studio.paths.media / media_id, ignore_errors=True)
                 raise
 
-        return {"job_id": jobs.start("transcribe", guarded)}
+        with model_jobs_lock:
+            if jobs.busy("setup"):
+                raise HTTPException(409, "Setup is already running.")
+            media_id, path, info = _take_upload(studio, upload_id)
+            kind = files.kind_of(info["filename"])
+            name = files.display_name(info["filename"])
+            return {"job_id": jobs.start("transcribe", guarded)}
 
     @r.post("/projects/{project_id:path}/attach/{upload_id}")
     def attach_video(project_id: str, upload_id: str):
@@ -292,7 +324,7 @@ def build(app: FastAPI) -> APIRouter:
         if studio.meta.get("kind") != "audio":
             raise HTTPException(409, "This project already has its video.")
         info = _upload_info(studio, upload_id)
-        if files.kind_of(info["filename"]) != "video":
+        if not files.is_source_media(info["filename"]) or files.kind_of(info["filename"]) != "video":
             raise HTTPException(422, "Choose the video file (MP4 or MOV).")
         media_id, path, info = _take_upload(studio, upload_id)
         reference = Path(studio.active.video_path)
@@ -342,13 +374,35 @@ def build(app: FastAPI) -> APIRouter:
 
         return {"job_id": jobs.start("attach", guarded)}
 
+    @r.post("/projects/{project_id:path}/assets/{upload_id}")
+    def add_asset(project_id: str, upload_id: str, body: AssetBody):
+        check_id(project_id)
+        check_id(upload_id)
+        if studio.active_id != project_id:
+            raise HTTPException(404, "Open the project first.")
+        info = _upload_info(studio, upload_id)
+        allowed = files.ASSET_EXT.get(body.kind)
+        if allowed is None or Path(info["filename"]).suffix.lower() not in allowed:
+            raise HTTPException(422, f"This file is not a {body.kind} that can be added.")
+        if info["size"] > files.MAX_ASSET:
+            raise HTTPException(413, "Files up to 2 GB can be added here.")
+        with studio.lock:
+            studio_call(studio._check, body.revision)  # refuse a stale page before moving the file
+            media_id, _, info = _take_upload(studio, upload_id)
+            try:
+                project = studio_call(studio.add_asset, body.revision, media_id, body.kind, info["safe_name"])
+            except Exception:
+                shutil.rmtree(studio.paths.media / media_id, ignore_errors=True)
+                raise
+        return {"media_id": media_id, "kind": body.kind, "name": info["safe_name"], "project": project}
+
     @r.get("/media/{media_id:path}")
     def get_media(media_id: str):
         check_id(media_id)
         allowed = {studio.meta.get("media_id"), studio.meta.get("proxy_id")} - {None}
-        if studio.active is None or media_id not in allowed:
+        if studio.active is None:
             raise HTTPException(404, "Not found")
-        path = studio.media_file(media_id)
+        path = studio.media_file(media_id) if media_id in allowed else studio.asset_file(media_id)
         if path is None:
             raise HTTPException(404, "Not found")
         return FileResponse(path, headers={"cache-control": "no-store"})

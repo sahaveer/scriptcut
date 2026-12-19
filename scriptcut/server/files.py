@@ -10,6 +10,12 @@ from typing import Any, Dict, Optional
 
 VIDEO_EXT = {".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi"}
 AUDIO_EXT = {".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg"}
+ASSET_EXT = {
+    "image": {".png", ".jpg", ".jpeg", ".webp"},
+    "video": {".mp4", ".mov", ".mkv", ".webm"},
+    "audio": {".wav", ".mp3", ".m4a", ".ogg"},
+}
+MAX_ASSET = 2 * 1024 ** 3
 _RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
 
 
@@ -20,9 +26,14 @@ def check_filename(name: str) -> Optional[str]:
     if "/" in name or "\\" in name or ".." in name or any(ord(c) < 32 for c in name) or ":" in name:
         return "Choose a file with a normal name."
     ext = Path(name).suffix.lower()
-    if ext not in VIDEO_EXT | AUDIO_EXT:
+    if ext not in VIDEO_EXT | AUDIO_EXT | set().union(*ASSET_EXT.values()):
         return "ScriptCut opens video (MP4, MOV, MKV, WEBM) and audio (MP3, WAV, M4A) files."
     return None
+
+
+def is_source_media(name: str) -> bool:
+    """True for files a project can be made from (video or audio), not for image-only assets."""
+    return Path(name).suffix.lower() in VIDEO_EXT | AUDIO_EXT
 
 
 def kind_of(name: str) -> str:

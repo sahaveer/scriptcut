@@ -1,5 +1,6 @@
 import os
 import unittest
+from pytest import MonkeyPatch
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -13,7 +14,8 @@ def segment(text):
 
 class TranscriberFallbackTests(unittest.TestCase):
     def run_fallback(self, lazy):
-        with patch.dict(os.environ, {'DRIFT_AI_DEVICE': 'cuda'}):
+        with MonkeyPatch.context() as env:
+            env.setenv('SCRIPTCUT_DEVICE', 'cuda')
             transcriber = AudioTranscriber(device='cuda')
         gpu, cpu = Mock(), Mock()
         info = SimpleNamespace(language='en', duration=2.)
@@ -50,7 +52,8 @@ class TranscriberFallbackTests(unittest.TestCase):
         self.run_fallback(lazy=True)
 
     def test_cpu_failure_is_not_retried_or_mislabeled_cuda(self):
-        with patch.dict(os.environ, {'DRIFT_AI_DEVICE': 'cpu'}):
+        with MonkeyPatch.context() as env:
+            env.setenv('SCRIPTCUT_DEVICE', 'cpu')
             transcriber = AudioTranscriber(device='cpu')
         constructor = Mock(side_effect=RuntimeError('CPU model is unavailable'))
         with patch.dict('sys.modules', {'faster_whisper': SimpleNamespace(WhisperModel=constructor)}), \

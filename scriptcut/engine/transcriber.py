@@ -2,8 +2,10 @@ import os
 import subprocess
 import uuid
 import logging
+from pathlib import Path
 import numpy as np
 from typing import List, Dict, Any, Optional
+from scriptcut import config
 from scriptcut.engine.runtime_paths import configure_local_engines, bundled_model
 from scriptcut.engine.runtime_paths import temp_dir
 from scriptcut.engine.audio_events import TIMESTAMP_FAITHFUL_AF
@@ -44,9 +46,14 @@ class AudioTranscriber:
     + room for ffmpeg/NVENC always fit; falls back to CPU int8 on any CUDA failure,
     whether at load time or mid-inference.
     """
-    def __init__(self, model_size: Optional[str] = None, device: str = "cpu", compute_type: str = "auto"):
+    def __init__(self, model_size: Optional[str] = None, device: Optional[str] = None, compute_type: str = "auto",
+                 *, models_dir: Optional[Path] = None):
         self.model_size = (model_size or GTX1650_DEFAULT_MODEL).strip()
-        device = os.environ.get('SCRIPTCUT_DEVICE', device)
+        self.models_dir = models_dir or config.paths().models
+        device = os.environ.get("SCRIPTCUT_DEVICE", device)
+        if device is None:
+            _, choice = config.read_model_settings(self.models_dir)
+            device = "cuda" if choice == "gpu" else "cpu"
         self.device = "cuda" if device == "auto" and self._has_cuda() else ("cpu" if device == "auto" else device)
         env_compute = os.environ.get('SCRIPTCUT_COMPUTE_TYPE')
         if env_compute:
@@ -67,16 +74,15 @@ class AudioTranscriber:
 
     def model_source(self) -> str:
         """The installed model folder (setup screen) first; the Hugging Face id only as a last resort."""
-        return os.environ.get('SCRIPTCUT_MODEL') or bundled_model() or self.model_size
+        return bundled_model(self.models_dir) or self.model_size
 
     def _load_model(self, device: str, compute_type: str):
         from faster_whisper import WhisperModel
-        from scriptcut import config
         model_source = self.model_source()
         local_only = os.path.isdir(model_source)
         if not local_only:
             return WhisperModel(model_source, device=device, compute_type=compute_type,
-                                download_root=str(config.paths().models))
+                                download_root=str(self.models_dir))
         logger.info(
             "Loading faster-whisper source=%s label=%s on %s (%s, local_only=%s)...",
             model_source, self.model_size, device, compute_type, local_only

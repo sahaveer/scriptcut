@@ -2,6 +2,7 @@
 import hashlib
 import io
 import os
+import re
 import threading
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -71,7 +72,7 @@ def server():
 
 @pytest.fixture
 def paths(tmp_path):
-    p = config.Paths(*(tmp_path / n for n in ("projects", "media", "exports", "temp", "tools", "models", "runtime")))
+    p = config.Paths(*(tmp_path / n for n in ("projects", "media", "exports", "temp", "tools", "models", "runtime", "extensions")))
     return p.ensure()
 
 
@@ -82,6 +83,7 @@ def no_real_checks(monkeypatch):
     monkeypatch.setattr(tools, "verify_model", lambda folder: True)
     monkeypatch.setattr(tools, "ffmpeg_on_path", lambda: None)
     monkeypatch.setattr(tools, "disk_free_bytes", lambda path: 50 * 1024 ** 3)
+    monkeypatch.setattr(tools, "gpu_info", lambda: {"available": False, "name": None, "vram_gb": None})
     monkeypatch.delenv("SCRIPTCUT_MODEL", raising=False)
 
 
@@ -102,16 +104,19 @@ def manifest(server, *, zip_bytes=None, model_bytes=None, ffmpeg_urls=None, bad_
     zip_bytes = zip_bytes or fake_ffmpeg_zip()
     model_bytes = model_bytes or os.urandom(200_000)
     small = b'{"a": 1}'
+    data = config.load_setup_manifest()
+    entries = [
+        {"name": "model.bin", "size": len(model_bytes), "sha256": sha(model_bytes),
+         "urls": [server.add("/model.bin", model_bytes)]},
+        {"name": "config.json", "size": len(small), "sha256": sha(small),
+         "urls": [server.add("/config.json", small)]},
+    ]
     return {
         "ffmpeg": {"kind": "zip", "files": [{
             "name": "ffmpeg.zip", "size": len(zip_bytes),
             "sha256": "0" * 64 if bad_hash else sha(zip_bytes),
             "urls": ffmpeg_urls or [server.add("/ffmpeg.zip", zip_bytes)]}]},
-        "model": {"kind": "files", "files": [
-            {"name": "model.bin", "size": len(model_bytes), "sha256": sha(model_bytes),
-             "urls": [server.add("/model.bin", model_bytes)]},
-            {"name": "config.json", "size": len(small), "sha256": sha(small),
-             "urls": [server.add("/config.json", small)]}]},
+        "models": {model_id: dict(spec, files=entries) for model_id, spec in data["models"].items()},
     }
 
 
@@ -161,7 +166,7 @@ def test_low_disk_names_the_drive(server, paths, monkeypatch):
     with pytest.raises(tools.SetupError) as err:
         tools.install("model", lambda *a, **k: None, paths=paths, manifest=manifest(server))
     drive = os.path.splitdrive(str(paths.models))[0] or str(paths.models)
-    assert drive in str(err.value) and "3 GB" in str(err.value)
+    assert drive in str(err.value) and "1 GB" in str(err.value)
     assert server.requests == []
 
 
@@ -187,10 +192,40 @@ def test_unknown_component_rejected(paths, server):
 
 def test_real_manifest_is_pinned():
     m = tools.load_manifest()
-    for comp in ("ffmpeg", "model"):
-        for f in m[comp]["files"]:
-            assert len(f["sha256"]) == 64 and f["size"] > 0 and f["urls"]
+    catalog = m["models"]
+    assert list(catalog) == ["small", "medium", "large-v3-turbo", "large-v3"]
+    assert [model_id for model_id, spec in catalog.items() if spec["default"]] == ["large-v3-turbo"]
+    for spec in (m["ffmpeg"], *catalog.values()):
+        for f in spec["files"]:
+            assert re.fullmatch(r"[a-f0-9]{64}", f["sha256"]) and f["size"] > 0 and f["urls"]
             assert all(u.startswith("https://") for u in f["urls"])
-    names = {f["name"] for f in m["model"]["files"]}
+    turbo = catalog["large-v3-turbo"]["files"]
+    names = {f["name"] for f in turbo}
     assert {"model.bin", "config.json", "tokenizer.json", "vocabulary.json", "preprocessor_config.json"} <= names
-    assert all("/resolve/main/" not in u for f in m["model"]["files"] for u in f["urls"])
+    for model_id, spec in catalog.items():
+        for f in spec["files"]:
+            expected = f"https://huggingface.co/{spec['repo']}/resolve/{spec['revision']}/{f['name']}"
+            assert f["urls"][0] == expected
+            assert len(f["urls"]) == (2 if model_id == "large-v3-turbo" else 1)
+
+
+def test_install_chosen_models_with_fake_downloader(server, paths, monkeypatch):
+    m = manifest(server)
+    steps = []
+
+    def fake_download(entry, part, on_bytes):
+        data = server.blobs["/" + entry["name"]]
+        part.parent.mkdir(parents=True, exist_ok=True)
+        part.write_bytes(data)
+        on_bytes(len(data))
+        return part
+
+    monkeypatch.setattr(tools, "download", fake_download)
+    for model_id in ("small", "large-v3-turbo"):
+        tools.install("model", lambda _, step: steps.append(step), paths, m, model_id=model_id)
+        spec = m["models"][model_id]
+        assert (paths.models / spec["folder"] / "model.bin").read_bytes() == server.blobs["/model.bin"]
+    assert "Downloading Small" in steps and "Downloading Large v3 Turbo" in steps
+    assert config.read_model_settings(paths.models) == ("small", "cpu")
+    assert not list(paths.models.glob("*.partial"))
+    assert server.requests == []

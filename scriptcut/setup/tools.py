@@ -8,7 +8,6 @@ never looks installed.
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import shutil
 import subprocess
@@ -16,14 +15,15 @@ import tempfile
 import urllib.error
 import urllib.request
 import zipfile
+from functools import lru_cache
 from http.client import HTTPException
 from pathlib import Path
 from typing import Callable, Optional
 
 from scriptcut import __version__, config
 
-MANIFEST = Path(__file__).resolve().parent / "manifest.json"
 MIN_FREE_BYTES = 3 * 1024 ** 3
+GIB = 1024 ** 3
 COMPONENTS = ("ffmpeg", "model")
 CHUNK = 1024 * 1024
 RETRIES_PER_MIRROR = 4
@@ -37,7 +37,7 @@ class SetupError(Exception):
 
 
 def load_manifest() -> dict:
-    return json.loads(MANIFEST.read_text(encoding="utf-8"))
+    return config.load_setup_manifest()
 
 
 # ---- checks (module-level so tests can replace them) -------------------------------------------
@@ -78,6 +78,28 @@ def verify_model(folder: Path) -> bool:
         return False
 
 
+@lru_cache(maxsize=1)
+def gpu_info() -> dict:
+    try:
+        import ctranslate2
+        available = ctranslate2.get_cuda_device_count() > 0
+    except Exception:
+        available = False
+    name, vram_gb = None, None
+    if available:
+        try:
+            out = subprocess.run(
+                ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
+                capture_output=True, text=True, check=True, timeout=10, creationflags=_NO_WINDOW,
+            )
+            gpu_name, memory_mib = out.stdout.splitlines()[0].rsplit(",", 1)
+            vram_gb = float(memory_mib) / 1024
+            name = gpu_name.strip()
+        except (OSError, subprocess.SubprocessError, IndexError, ValueError):
+            pass
+    return {"available": available, "name": name, "vram_gb": vram_gb}
+
+
 # ---- locations ---------------------------------------------------------------------------------
 
 def _exe(name: str) -> str:
@@ -86,10 +108,6 @@ def _exe(name: str) -> str:
 
 def app_ffmpeg(paths: config.Paths) -> Path:
     return paths.tools / "ffmpeg" / "bin" / _exe("ffmpeg")
-
-
-def model_folder(paths: config.Paths) -> Path:
-    return paths.models / config.MODEL_NAME
 
 
 def _drive(path: Path) -> str:
@@ -113,28 +131,65 @@ def _ffmpeg_status(paths: config.Paths) -> dict:
     return {"ok": False, "source": None, "version": None}
 
 
-def _model_complete(folder: Path, files) -> bool:
-    return all((folder / f["name"]).is_file() and (folder / f["name"]).stat().st_size == f["size"] for f in files)
-
-
-def _model_ok(paths: config.Paths, manifest: dict) -> bool:
-    override = os.environ.get("SCRIPTCUT_MODEL")
-    if override and (Path(override) / "model.bin").is_file():
-        return True
-    return _model_complete(model_folder(paths), manifest["model"]["files"])
+def _model_size(spec: dict) -> int:
+    return sum(entry["size"] for entry in spec["files"])
 
 
 def status(paths: Optional[config.Paths] = None, manifest: Optional[dict] = None) -> dict:
     paths = paths or config.paths()
     manifest = manifest or load_manifest()
     ffmpeg = _ffmpeg_status(paths)
-    model = {"ok": _model_ok(paths, manifest), "size": sum(f["size"] for f in manifest["model"]["files"])}
+    catalog = manifest["models"]
+    installed = config.installed_models(paths.models, catalog)
+    preferred, device = config.read_model_settings(paths.models)
+    active = config.active_model(catalog, installed, preferred)
+    gpu = gpu_info()
+    memory = gpu["vram_gb"] if gpu["available"] else None
+    models = []
+    for model_id, spec in catalog.items():
+        models.append({
+            "id": model_id, "label": spec["label"], "note": spec["note"], "languages": spec["languages"],
+            "size": _model_size(spec), "vram_gb": spec["vram_gb"], "default": spec["default"],
+            "installed": model_id in installed, "active": model_id == active,
+            "fits_gpu": memory >= spec["vram_gb"] if memory is not None else None,
+        })
+    model = {"ok": bool(installed) or config.model_override() is not None,
+             "size": _model_size(catalog[config.default_model(catalog)])}
     return {
         "ffmpeg": ffmpeg,
         "model": model,
-        "disk_free_gb": round(disk_free_bytes(paths.models) / 1024 ** 3, 1),
+        "models": models,
+        "active_model": active,
+        "device": device,
+        "gpu": gpu,
+        "disk_free_gb": round(disk_free_bytes(paths.models) / GIB, 1),
         "ready": bool(ffmpeg["ok"] and model["ok"]),
     }
+
+
+def set_active(paths: config.Paths, catalog: dict, model_id: str, device: str) -> None:
+    if model_id not in config.installed_models(paths.models, catalog):
+        raise SetupError("Choose an installed speech model.")
+    if device == "gpu" and not gpu_info()["available"]:
+        raise SetupError("No supported GPU was found.")
+    config.write_model_settings(paths.models, model_id, device)
+
+
+def remove_model(paths: config.Paths, catalog: dict, model_id: str) -> None:
+    installed = config.installed_models(paths.models, catalog)
+    preferred, _ = config.read_model_settings(paths.models)
+    if model_id not in installed:
+        raise SetupError("Choose an installed speech model.")
+    if len(installed) == 1:
+        raise SetupError("Keep at least one speech model installed.")
+    if model_id == config.active_model(catalog, installed, preferred):
+        raise SetupError("Choose another active speech model before removing this one.")
+    folder = installed[model_id]
+    # Rename out of the catalog first, so a partial deletion never looks installed.
+    removed = folder.with_name(folder.name + ".removed")
+    _remove(removed)
+    folder.rename(removed)
+    _remove(removed)
 
 
 # ---- download ----------------------------------------------------------------------------------
@@ -199,10 +254,10 @@ def download(entry: dict, part: Path, on_bytes: Callable[[int], None]) -> Path:
 
 # ---- install -----------------------------------------------------------------------------------
 
-def _check_space(target: Path) -> None:
-    if disk_free_bytes(target) < MIN_FREE_BYTES:
+def _check_space(target: Path, required: int = MIN_FREE_BYTES) -> None:
+    if disk_free_bytes(target) < required:
         raise SetupError(f"Not enough free space on drive {_drive(target)}. ScriptCut needs at least "
-                         f"3 GB free. Free up some space, then press Retry.")
+                         f"{required / GIB:.3g} GB free. Free up some space, then press Retry.")
 
 
 def _remove(path: Path) -> None:
@@ -217,7 +272,12 @@ def _swap_in(new: Path, final: Path) -> None:
     _remove(old)
     if final.exists():
         final.rename(old)
-    new.rename(final)
+    try:
+        new.rename(final)
+    except OSError:
+        if old.exists():
+            old.rename(final)
+        raise
     _remove(old)
 
 
@@ -262,17 +322,18 @@ def _install_ffmpeg(paths: config.Paths, spec: dict, progress: Progress) -> None
 
 
 def _install_model(paths: config.Paths, spec: dict, progress: Progress) -> None:
-    final = model_folder(paths)
+    final = paths.models / spec["folder"]
     partial = final.with_name(final.name + ".partial")
     files = spec["files"]
-    reporter = _byte_reporter(progress, files, "Downloading the speech model", 0.0, 0.9)
+    label = spec["label"].removesuffix(" (recommended)")
+    reporter = _byte_reporter(progress, files, f"Downloading {label}", 0.0, 0.9)
     for index, entry in enumerate(files):
         target = partial / entry["name"]
         if target.is_file() and target.stat().st_size == int(entry["size"]):
             continue  # finished in an earlier run
         part = download(entry, partial / (entry["name"] + ".part"), reporter(index))
         part.replace(target)
-    progress(0.93, "Checking the speech model works")
+    progress(0.93, f"Checking {label} works")
     if not verify_model(partial):
         _remove(partial)
         raise SetupError("The speech model was downloaded but does not load. Please retry.")
@@ -280,7 +341,7 @@ def _install_model(paths: config.Paths, spec: dict, progress: Progress) -> None:
 
 
 def install(component: str, progress: Progress, paths: Optional[config.Paths] = None,
-            manifest: Optional[dict] = None) -> dict:
+            manifest: Optional[dict] = None, *, model_id: Optional[str] = None) -> dict:
     """Install one component. `progress(fraction, step)` is called as it goes."""
     if component not in COMPONENTS:
         raise ValueError(f"unknown component {component!r}")
@@ -294,9 +355,18 @@ def install(component: str, progress: Progress, paths: Optional[config.Paths] = 
         _check_space(paths.tools)
         _install_ffmpeg(paths, manifest["ffmpeg"], progress)
         return _ffmpeg_status(paths)
-    if _model_ok(paths, manifest):
-        progress(1.0, "The speech model is already installed")
+    catalog = manifest["models"]
+    model_id = model_id if model_id is not None else config.default_model(catalog)
+    spec = catalog[model_id]
+    installed = config.installed_models(paths.models, catalog)
+    if model_id in installed:
+        progress(1.0, f"{spec['label']} is already installed")
         return {"ok": True}
-    _check_space(paths.models)
-    _install_model(paths, manifest["model"], progress)
-    return {"ok": _model_ok(paths, manifest)}
+    preferred, device = config.read_model_settings(paths.models)
+    active = config.active_model(catalog, installed, preferred)
+    _check_space(paths.models, _model_size(spec) + GIB)
+    _install_model(paths, spec, progress)
+    desired = active or model_id
+    if desired != preferred:
+        config.write_model_settings(paths.models, desired, device)
+    return {"ok": True}

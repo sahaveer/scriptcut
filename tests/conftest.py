@@ -14,7 +14,7 @@ if _ff and Path(_ff).is_dir():
 import tempfile as _tempfile
 
 _TEST_HOME = Path(_tempfile.mkdtemp(prefix="scriptcut-tests-"))
-for _name in ("projects", "media", "exports", "temp", "tools", "models", "runtime"):
+for _name in ("projects", "media", "exports", "temp", "tools", "models", "runtime", "extensions"):
     os.environ.setdefault(f"SCRIPTCUT_{_name.upper()}_DIR", str(_TEST_HOME / _name))
     Path(os.environ[f"SCRIPTCUT_{_name.upper()}_DIR"]).mkdir(parents=True, exist_ok=True)
 

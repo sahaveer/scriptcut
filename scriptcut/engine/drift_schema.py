@@ -444,6 +444,14 @@ class DriftProjectModel:
         self.caption_custom_styles: Dict[str, Any] = {}
         # SRT STUDIO emphasis phrases: [{word_ids, style, key_word_ids}] (see caption_styler.apply_emphasis_groups)
         self.caption_emphasis_groups: List[Dict[str, Any]] = []
+        # Neutral caption-stream state an extension may set; ScriptCut stores it and honours it when packing cues.
+        # caption_transcript_words: words re-transcribed from the cut audio (None = use the edit words);
+        # caption_seam_word_ids: cue breaks for those words; caption_word_entries: {str(word_id): entry}.
+        self.caption_transcript_words: Optional[List[Dict[str, Any]]] = None
+        self.caption_seam_word_ids: List[Any] = []
+        self.caption_word_entries: Dict[str, str] = {}
+        # Default caption style fields (font, colours, box, position). Stored and restored, never read here.
+        self.caption_style_fields: Dict[str, Any] = {}
 
 
 
@@ -632,15 +640,45 @@ class DriftProjectModel:
                     seams.add(first_kept)
         return seams
 
+    def caption_source_words(self) -> List[Dict[str, Any]]:
+        """Word tokens driving the caption cues: re-transcribed caption words if present, else the edit words."""
+        fresh = getattr(self, 'caption_transcript_words', None)
+        if fresh:
+            return list(fresh)
+        return self.ordered_words()
+
+    def caption_break_word_ids(self) -> Set[Any]:
+        if getattr(self, 'caption_transcript_words', None):
+            return set(getattr(self, 'caption_seam_word_ids', []) or [])
+        return self.get_seam_word_ids()
+
     def repack_caption_cues(self) -> List[Dict[str, Any]]:
         """Regenerate caption cues in current playback order, breaking cleanly at move seams."""
+        # A cut elsewhere must not erase wording, line breaks or styling on surviving cues.
+        def identity(cue):
+            return tuple((w.get("id"), w.get("word")) for w in cue.get("words") or [])
+
+        previous = {identity(c): c for c in self.caption_cues or [] if c.get("words")}
+        styles = {w["id"]: w["style_fields"] for c in previous.values() for w in c["words"]
+                  if w.get("id") is not None and "style_fields" in w}
         self.caption_cues = pack_words_into_cues(
-            self.ordered_words(),
+            self.caption_source_words(),
             self.caption_style,
-            break_before_word_ids=self.get_seam_word_ids(),
+            break_before_word_ids=self.caption_break_word_ids(),
         )
         self.caption_cues = apply_emphasis_groups(
-            self.caption_cues, getattr(self, 'caption_emphasis_groups', []), self.caption_style)
+            self.caption_cues, getattr(self, 'caption_emphasis_groups', []), self.caption_style,
+            word_entries=getattr(self, 'caption_word_entries', None))
+        for cue in self.caption_cues:
+            old = previous.get(identity(cue), {})
+            if old.get("text_override"):
+                cue.update(text=old["text"], text_override=True)
+            for field in ("line_breaks", "style_fields"):
+                if field in old:
+                    cue[field] = copy.deepcopy(old[field])
+            for word in cue.get("words") or []:
+                if word.get("id") in styles:
+                    word["style_fields"] = copy.deepcopy(styles[word["id"]])
         return self.caption_cues
 
     # --- emphasis phrases (stitching) -------------------------------------------------
@@ -676,7 +714,9 @@ class DriftProjectModel:
         if not group['style']:
             group['style'] = suggest_emphasis_style(words, group['key_word_ids'])
         self.caption_emphasis_groups.append(group)
-        self.caption_cues = apply_emphasis_groups(self.caption_cues, self.caption_emphasis_groups, self.caption_style)
+        self.caption_cues = apply_emphasis_groups(
+            self.caption_cues, self.caption_emphasis_groups, self.caption_style,
+            word_entries=getattr(self, 'caption_word_entries', None))
         return {'emphasis_group': group}
 
     def update_emphasis(self, word_id, style: Optional[str] = None,
@@ -715,7 +755,9 @@ class DriftProjectModel:
                 g['hold'] = hold
             else:
                 raise ValueError('Unknown hold option')
-        self.caption_cues = apply_emphasis_groups(self.caption_cues, self.caption_emphasis_groups, self.caption_style)
+        self.caption_cues = apply_emphasis_groups(
+            self.caption_cues, self.caption_emphasis_groups, self.caption_style,
+            word_entries=getattr(self, 'caption_word_entries', None))
         return {'emphasis_group': g}
 
     def _one_word_stream(self) -> bool:
@@ -726,7 +768,9 @@ class DriftProjectModel:
         in CAPS inside it are its key words (no CAPS -> a suggested key word, shown in CAPS). Phrases whose words are
         partly cut in PROOF READ stay stored (dormant) and come back when the words are restored."""
         if not self._one_word_stream():
-            self.caption_cues = apply_emphasis_groups(self.caption_cues, self.caption_emphasis_groups, self.caption_style)
+            self.caption_cues = apply_emphasis_groups(
+                self.caption_cues, self.caption_emphasis_groups, self.caption_style,
+                word_entries=getattr(self, 'caption_word_entries', None))
             return
         old = list(getattr(self, 'caption_emphasis_groups', []) or [])
         by_first = {g['word_ids'][0]: g for g in old if g.get('word_ids')}
@@ -752,7 +796,8 @@ class DriftProjectModel:
             if any(i not in stream for i in ids) and not used.intersection(ids):
                 groups.append(g)
         self.caption_emphasis_groups = groups
-        self.caption_cues = apply_emphasis_groups(self.caption_cues, groups, self.caption_style)
+        self.caption_cues = apply_emphasis_groups(
+            self.caption_cues, groups, self.caption_style, word_entries=getattr(self, 'caption_word_entries', None))
 
     def edit_caption_structure(self, action: str, cue_index: int, caret: int = 0) -> Dict[str, Any]:
         """SRT STUDIO keyboard: 'split' = Enter (words after the cursor go to a new box below),
@@ -803,7 +848,9 @@ class DriftProjectModel:
         if g is None:
             raise ValueError('That word is not part of an emphasis phrase')
         self.caption_emphasis_groups = [x for x in self.caption_emphasis_groups if x is not g]
-        self.caption_cues = apply_emphasis_groups(self.caption_cues, self.caption_emphasis_groups, self.caption_style)
+        self.caption_cues = apply_emphasis_groups(
+            self.caption_cues, self.caption_emphasis_groups, self.caption_style,
+            word_entries=getattr(self, 'caption_word_entries', None))
         return {'unstitched_word_ids': g['word_ids']}
 
     @staticmethod
@@ -813,7 +860,7 @@ class DriftProjectModel:
     def caption_cues_in_sync(self) -> bool:
         """True when the caption cues hold exactly the PROOF READ kept words, in playback order, with current text/timing.
         Manual SRT STUDIO line layouts stay valid as long as the words beneath them have not changed."""
-        kept = [self._cue_word_key(w) for w in self.ordered_words() if not w.get('is_deleted')]
+        kept = [self._cue_word_key(w) for w in self.caption_source_words() if not w.get('is_deleted')]
         in_cues = [self._cue_word_key(x) for c in (self.caption_cues or []) for x in (c.get('words') or [])]
         return kept == in_cues
 
@@ -3655,6 +3702,62 @@ class DriftProjectModel:
 
 
 
+    # ------------------------------------------------------------------ load-time normalisation
+    # Shared by every project reader, so a project opens the same whatever file it came from.
+    def _sanitize_cut_edges(self, edges) -> List[Dict[str, Any]]:
+        """Clamp saved cut edges so no edge amputates neighbouring kept words; drop the ones left empty."""
+        clean_edges = []
+        by_id = {w['id']: w for w in self.words}
+        for e in edges or []:
+            a_id, b_id = e.get('after_word_id'), e.get('before_word_id')
+            c_s, c_e = float(e.get('cut_start', 0.0)), float(e.get('cut_end', 0.0))
+            lo = by_id[a_id]['end'] if a_id in by_id else 0.0
+            hi = by_id[b_id]['start'] if b_id in by_id else float(self.raw_duration)
+            c_s = max(c_s, lo)
+            c_e = min(c_e, hi)
+            if c_e > c_s + 0.02:
+                e['cut_start'] = round(c_s, 3)
+                e['cut_end'] = round(c_e, 3)
+                clean_edges.append(e)
+        return clean_edges
+
+    def _reconcile_loaded_duration(self) -> None:
+        """Auto-reconcile raw_duration and asset duration across multi-part timelines; fill missing part_index."""
+        max_part_end = max((float(pt.get("raw_end", 0.0) or 0.0) for pt in self.timeline_parts), default=0.0)
+        max_word_end = max((float(w.get("end", 0.0) or 0.0) for w in self.words), default=0.0)
+        media_file_dur = 0.0
+        if self.video_path and Path(self.video_path).is_file():
+            try:
+                from scriptcut.engine.companion_sync import probe_media_specs
+                media_file_dur = float(probe_media_specs(self.video_path).get("duration", 0.0) or 0.0)
+            except Exception:
+                pass
+        reconciled_dur = max(self.raw_duration, max_part_end, max_word_end, media_file_dur)
+        if reconciled_dur > self.raw_duration:
+            self.raw_duration = reconciled_dur
+            self.asset_duration_us = int(reconciled_dur * 1_000_000)
+
+        # Reconcile part_index on words from clip_index if missing
+        if self.timeline_parts:
+            for w in self.words:
+                if w.get("part_index") is None or w.get("part_index") == -1:
+                    c_idx = w.get("clip_index")
+                    if c_idx is not None and 0 <= c_idx < len(self.timeline_parts):
+                        w["part_index"] = c_idx
+
+    def _settle_loaded_pauses(self) -> None:
+        """Auto-harmonization: If project words have swallowed pauses (words >= 1.0s) and media exists,
+        automatically harmonize with acoustic silences so creator sees all real pauses immediately."""
+        has_bloated_words = any((w.get("end", 0) - w.get("start", 0)) >= 0.85 for w in self.words) or len(self.silences) == 0
+        if has_bloated_words and Path(self.video_path).is_file():
+            try:
+                self.harmonize_project_pauses()
+            except Exception as exc:
+                logger.warning("Auto-harmonization on project load failed: %s", exc)
+                self.ensure_speech_gap_silences(min_gap=0.15)
+        else:
+            self.ensure_speech_gap_silences(min_gap=0.15)
+
     @classmethod
 
     def load_from_drift_file(cls, drift_path: str) -> "DriftProjectModel":
@@ -3901,35 +4004,7 @@ class DriftProjectModel:
 
                 model.active_pacing_profile = state['activePacingProfile']
 
-            # Auto-sanitize cut edges: ensure no edge amputates neighbouring kept words
-
-            clean_edges = []
-
-            by_id = {w['id']: w for w in model.words}
-
-            for e in state.get('cutEdges', []):
-
-                a_id, b_id = e.get('after_word_id'), e.get('before_word_id')
-
-                c_s, c_e = float(e.get('cut_start', 0.0)), float(e.get('cut_end', 0.0))
-
-                lo = by_id[a_id]['end'] if a_id in by_id else 0.0
-
-                hi = by_id[b_id]['start'] if b_id in by_id else float(model.raw_duration)
-
-                c_s = max(c_s, lo)
-
-                c_e = min(c_e, hi)
-
-                if c_e > c_s + 0.02:
-
-                    e['cut_start'] = round(c_s, 3)
-
-                    e['cut_end'] = round(c_e, 3)
-
-                    clean_edges.append(e)
-
-            model.cut_edges = clean_edges
+            model.cut_edges = model._sanitize_cut_edges(state.get('cutEdges', []))
 
             model.audio_enhanced = state.get('audioEnhanced', False)
 
@@ -3948,28 +4023,7 @@ class DriftProjectModel:
             if isinstance(raw_parts, list):
                 model.timeline_parts = copy.deepcopy(raw_parts)
 
-            # Auto-reconcile raw_duration and asset duration across multi-part timelines
-            max_part_end = max((float(pt.get("raw_end", 0.0) or 0.0) for pt in model.timeline_parts), default=0.0)
-            max_word_end = max((float(w.get("end", 0.0) or 0.0) for w in model.words), default=0.0)
-            media_file_dur = 0.0
-            if model.video_path and Path(model.video_path).is_file():
-                try:
-                    from scriptcut.engine.companion_sync import probe_media_specs
-                    media_file_dur = float(probe_media_specs(model.video_path).get("duration", 0.0) or 0.0)
-                except Exception:
-                    pass
-            reconciled_dur = max(model.raw_duration, max_part_end, max_word_end, media_file_dur)
-            if reconciled_dur > model.raw_duration:
-                model.raw_duration = reconciled_dur
-                model.asset_duration_us = int(reconciled_dur * 1_000_000)
-
-            # Reconcile part_index on words from clip_index if missing
-            if model.timeline_parts:
-                for w in model.words:
-                    if w.get("part_index") is None or w.get("part_index") == -1:
-                        c_idx = w.get("clip_index")
-                        if c_idx is not None and 0 <= c_idx < len(model.timeline_parts):
-                            w["part_index"] = c_idx
+            model._reconcile_loaded_duration()
 
             raw_brolls = state.get('brollClips') or []
             if isinstance(raw_brolls, list):
@@ -4001,27 +4055,7 @@ class DriftProjectModel:
                     if proxies:
                         model.proxy_path = str(proxies[0])
 
-            # Auto-harmonization: If project words have swallowed pauses (words >= 1.0s) and media exists,
-
-            # automatically harmonize with acoustic silences so creator sees all real pauses immediately.
-
-            has_bloated_words = any((w.get("end", 0) - w.get("start", 0)) >= 0.85 for w in model.words) or len(model.silences) == 0
-
-            if has_bloated_words and Path(model.video_path).is_file():
-
-                try:
-
-                    model.harmonize_project_pauses()
-
-                except Exception as exc:
-
-                    logger.warning("Auto-harmonization on project load failed: %s", exc)
-
-                    model.ensure_speech_gap_silences(min_gap=0.15)
-
-            else:
-
-                model.ensure_speech_gap_silences(min_gap=0.15)
+            model._settle_loaded_pauses()
 
 
 

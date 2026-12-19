@@ -1,5 +1,5 @@
 {
-  "_comment": "Pinned downloads for first-run setup. Every file is checked against its SHA-256. Each 'urls' list is tried in order; the second entry is the ScriptCut GitHub release mirror (deps-v1).",
+  "_comment": "Pinned downloads for first-run setup. Every file is checked against its SHA-256. Each 'urls' list is tried in order. FFmpeg and Large v3 Turbo have a ScriptCut GitHub release mirror (deps-v1).",
   "ffmpeg": {
     "kind": "zip",
     "version": "n8.1.4 LGPL shared (BtbN autobuild-2026-12-02-15-56)",
@@ -15,46 +15,207 @@
       }
     ]
   },
-  "model": {
-    "kind": "files",
-    "repo": "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
-    "revision": "0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf",
-    "files": [
-      {
-        "name": "config.json",
-        "size": 2263,
-        "sha256": "b0253ea6c0d3bea6b1e19e91a02acfd3b53f4467362efcb5a3e6b16c9b3a9b7e",
-        "urls": ["https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo/resolve/0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf/config.json",
-                 "https://github.com/sahaveer/scriptcut/releases/download/deps-v1/config.json"]
-      },
-      {
-        "name": "preprocessor_config.json",
-        "size": 340,
-        "sha256": "7ccc62c6f2765af1f3b46c00c9b5894426835a05021c8b9c01eecb6dfb542711",
-        "urls": ["https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo/resolve/0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf/preprocessor_config.json",
-                 "https://github.com/sahaveer/scriptcut/releases/download/deps-v1/preprocessor_config.json"]
-      },
-      {
-        "name": "tokenizer.json",
-        "size": 2710337,
-        "sha256": "297b13372ac43916285644fb9687add3cc62ee2a1adb60da3dc25cc94c1871fd",
-        "urls": ["https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo/resolve/0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf/tokenizer.json",
-                 "https://github.com/sahaveer/scriptcut/releases/download/deps-v1/tokenizer.json"]
-      },
-      {
-        "name": "vocabulary.json",
-        "size": 1068114,
-        "sha256": "c69260f2ab26d659b7c398f9a2b2b48ed0df16c3b47d7326782fd9cba71690c1",
-        "urls": ["https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo/resolve/0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf/vocabulary.json",
-                 "https://github.com/sahaveer/scriptcut/releases/download/deps-v1/vocabulary.json"]
-      },
-      {
-        "name": "model.bin",
-        "size": 1617884929,
-        "sha256": "e76620f83d5f5b69efd3d87e3dc180c1bd21df9fbebacfd4335e5e1efcc018da",
-        "urls": ["https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo/resolve/0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf/model.bin",
-                 "https://github.com/sahaveer/scriptcut/releases/download/deps-v1/model.bin"]
-      }
-    ]
+  "models": {
+    "small": {
+      "label": "Small",
+      "note": "Fastest, least accurate. For slow PCs.",
+      "languages": "99 languages",
+      "vram_gb": 1.0,
+      "default": false,
+      "repo": "Systran/faster-whisper-small",
+      "revision": "536b0662742c02347bc0e980a01041f333bce120",
+      "folder": "faster-whisper-small",
+      "kind": "files",
+      "files": [
+        {
+          "name": "config.json",
+          "size": 2370,
+          "sha256": "b55496ac7940a7ae47d2c01eab40edfd8701feec1229d9cce3b40014383fb828",
+          "urls": [
+            "https://huggingface.co/Systran/faster-whisper-small/resolve/536b0662742c02347bc0e980a01041f333bce120/config.json"
+          ]
+        },
+        {
+          "name": "tokenizer.json",
+          "size": 2203239,
+          "sha256": "fb7b63191e9bb045082c79fd742a3106a12c99513ab30df4a0d47fa6cb6fd0ab",
+          "urls": [
+            "https://huggingface.co/Systran/faster-whisper-small/resolve/536b0662742c02347bc0e980a01041f333bce120/tokenizer.json"
+          ]
+        },
+        {
+          "name": "vocabulary.txt",
+          "size": 459861,
+          "sha256": "34ce3fe1c5041027b3f8d42912270993f986dbc4bb34cf27f951e34a1e453913",
+          "urls": [
+            "https://huggingface.co/Systran/faster-whisper-small/resolve/536b0662742c02347bc0e980a01041f333bce120/vocabulary.txt"
+          ]
+        },
+        {
+          "name": "model.bin",
+          "size": 483546902,
+          "sha256": "3e305921506d8872816023e4c273e75d2419fb89b24da97b4fe7bce14170d671",
+          "urls": [
+            "https://huggingface.co/Systran/faster-whisper-small/resolve/536b0662742c02347bc0e980a01041f333bce120/model.bin"
+          ]
+        }
+      ]
+    },
+    "medium": {
+      "label": "Medium",
+      "note": "Balanced.",
+      "languages": "99 languages",
+      "vram_gb": 2.5,
+      "default": false,
+      "repo": "Systran/faster-whisper-medium",
+      "revision": "08e178d48790749d25932bbc082711ddcfdfbc4f",
+      "folder": "faster-whisper-medium",
+      "kind": "files",
+      "files": [
+        {
+          "name": "config.json",
+          "size": 2257,
+          "sha256": "3622a2ddc41ec0e0fd4e68c13c6830f03b90c38d89aaad184de02c8c642cf807",
+          "urls": [
+            "https://huggingface.co/Systran/faster-whisper-medium/resolve/08e178d48790749d25932bbc082711ddcfdfbc4f/config.json"
+          ]
+        },
+        {
+          "name": "tokenizer.json",
+          "size": 2203239,
+          "sha256": "fb7b63191e9bb045082c79fd742a3106a12c99513ab30df4a0d47fa6cb6fd0ab",
+          "urls": [
+            "https://huggingface.co/Systran/faster-whisper-medium/resolve/08e178d48790749d25932bbc082711ddcfdfbc4f/tokenizer.json"
+          ]
+        },
+        {
+          "name": "vocabulary.txt",
+          "size": 459861,
+          "sha256": "34ce3fe1c5041027b3f8d42912270993f986dbc4bb34cf27f951e34a1e453913",
+          "urls": [
+            "https://huggingface.co/Systran/faster-whisper-medium/resolve/08e178d48790749d25932bbc082711ddcfdfbc4f/vocabulary.txt"
+          ]
+        },
+        {
+          "name": "model.bin",
+          "size": 1527906378,
+          "sha256": "9b45e1009dcc4ab601eff815b61d80e60ce3fd8c74c1a14f4a282258286b51ae",
+          "urls": [
+            "https://huggingface.co/Systran/faster-whisper-medium/resolve/08e178d48790749d25932bbc082711ddcfdfbc4f/model.bin"
+          ]
+        }
+      ]
+    },
+    "large-v3-turbo": {
+      "label": "Large v3 Turbo (recommended)",
+      "note": "Best balance of speed and accuracy.",
+      "languages": "99 languages",
+      "vram_gb": 2.5,
+      "default": true,
+      "repo": "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
+      "revision": "0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf",
+      "folder": "faster-whisper-large-v3-turbo",
+      "kind": "files",
+      "files": [
+        {
+          "name": "config.json",
+          "size": 2263,
+          "sha256": "b0253ea6c0d3bea6b1e19e91a02acfd3b53f4467362efcb5a3e6b16c9b3a9b7e",
+          "urls": [
+            "https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo/resolve/0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf/config.json",
+            "https://github.com/sahaveer/scriptcut/releases/download/deps-v1/config.json"
+          ]
+        },
+        {
+          "name": "preprocessor_config.json",
+          "size": 340,
+          "sha256": "7ccc62c6f2765af1f3b46c00c9b5894426835a05021c8b9c01eecb6dfb542711",
+          "urls": [
+            "https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo/resolve/0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf/preprocessor_config.json",
+            "https://github.com/sahaveer/scriptcut/releases/download/deps-v1/preprocessor_config.json"
+          ]
+        },
+        {
+          "name": "tokenizer.json",
+          "size": 2710337,
+          "sha256": "297b13372ac43916285644fb9687add3cc62ee2a1adb60da3dc25cc94c1871fd",
+          "urls": [
+            "https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo/resolve/0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf/tokenizer.json",
+            "https://github.com/sahaveer/scriptcut/releases/download/deps-v1/tokenizer.json"
+          ]
+        },
+        {
+          "name": "vocabulary.json",
+          "size": 1068114,
+          "sha256": "c69260f2ab26d659b7c398f9a2b2b48ed0df16c3b47d7326782fd9cba71690c1",
+          "urls": [
+            "https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo/resolve/0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf/vocabulary.json",
+            "https://github.com/sahaveer/scriptcut/releases/download/deps-v1/vocabulary.json"
+          ]
+        },
+        {
+          "name": "model.bin",
+          "size": 1617884929,
+          "sha256": "e76620f83d5f5b69efd3d87e3dc180c1bd21df9fbebacfd4335e5e1efcc018da",
+          "urls": [
+            "https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo/resolve/0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf/model.bin",
+            "https://github.com/sahaveer/scriptcut/releases/download/deps-v1/model.bin"
+          ]
+        }
+      ]
+    },
+    "large-v3": {
+      "label": "Large v3",
+      "note": "Most accurate, about twice as slow as Turbo.",
+      "languages": "99 languages",
+      "vram_gb": 4.5,
+      "default": false,
+      "repo": "Systran/faster-whisper-large-v3",
+      "revision": "edaa852ec7e145841d8ffdb056a99866b5f0a478",
+      "folder": "faster-whisper-large-v3",
+      "kind": "files",
+      "files": [
+        {
+          "name": "config.json",
+          "size": 2394,
+          "sha256": "a9306624f5ec14270a014b647e5c316b6e03a662c369758d1b90697a7b0655b9",
+          "urls": [
+            "https://huggingface.co/Systran/faster-whisper-large-v3/resolve/edaa852ec7e145841d8ffdb056a99866b5f0a478/config.json"
+          ]
+        },
+        {
+          "name": "preprocessor_config.json",
+          "size": 340,
+          "sha256": "7ccc62c6f2765af1f3b46c00c9b5894426835a05021c8b9c01eecb6dfb542711",
+          "urls": [
+            "https://huggingface.co/Systran/faster-whisper-large-v3/resolve/edaa852ec7e145841d8ffdb056a99866b5f0a478/preprocessor_config.json"
+          ]
+        },
+        {
+          "name": "tokenizer.json",
+          "size": 2480617,
+          "sha256": "6d8cbd7cd0d8d5815e478dac67b85a26bbe77c1f5e0c6d76d1ce2abc0e5f21ca",
+          "urls": [
+            "https://huggingface.co/Systran/faster-whisper-large-v3/resolve/edaa852ec7e145841d8ffdb056a99866b5f0a478/tokenizer.json"
+          ]
+        },
+        {
+          "name": "vocabulary.json",
+          "size": 1068114,
+          "sha256": "c69260f2ab26d659b7c398f9a2b2b48ed0df16c3b47d7326782fd9cba71690c1",
+          "urls": [
+            "https://huggingface.co/Systran/faster-whisper-large-v3/resolve/edaa852ec7e145841d8ffdb056a99866b5f0a478/vocabulary.json"
+          ]
+        },
+        {
+          "name": "model.bin",
+          "size": 3087284237,
+          "sha256": "69f74147e3334731bc3a76048724833325d2ec74642fb52620eda87352e3d4f1",
+          "urls": [
+            "https://huggingface.co/Systran/faster-whisper-large-v3/resolve/edaa852ec7e145841d8ffdb056a99866b5f0a478/model.bin"
+          ]
+        }
+      ]
+    }
   }
 }

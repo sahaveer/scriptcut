@@ -45,14 +45,14 @@ def test_bad_ids_422(client, bad):
 def test_stale_revision_409_and_unchanged(client, studio):
     pid = make_project(studio)
     first = client.post(f"/api/projects/{pid}/open").json()
-    before = (studio.paths.projects / f"{pid}.drift").read_bytes()
+    before = (studio.paths.projects / f"{pid}.scriptcut").read_bytes()
     studio.commit(first["revision"], lambda m: m.cut_words([1], True))
     with pytest.raises(Conflict):
         studio.commit(first["revision"], lambda m: m.cut_words([2], True))
     assert not [w for w in studio.active.words if w["id"] == 2][0]["is_deleted"]
     r = client.post("/api/undo", json={"revision": first["revision"]})
     assert r.status_code == 409
-    assert (studio.paths.projects / f"{pid}.drift").read_bytes() != before  # first commit saved
+    assert (studio.paths.projects / f"{pid}.scriptcut").read_bytes() != before  # first commit saved
 
 
 def test_undo_then_redo_round_trip(client, studio):
@@ -83,7 +83,7 @@ def test_atomic_save_keeps_backup(client, studio):
     rev = client.post(f"/api/projects/{pid}/open").json()["revision"]
     rev = studio.commit(rev, lambda m: m.cut_words([1], True))["revision"]
     studio.commit(rev, lambda m: m.cut_words([2], True))
-    assert (studio.paths.projects / f"{pid}.drift.bak").is_file()
+    assert (studio.paths.projects / f"{pid}.scriptcut.bak").is_file()
     assert not list(studio.paths.projects.glob("*.tmp"))
 
 
@@ -92,10 +92,10 @@ def test_delete_moves_to_trash(client, studio):
     media_dir = next(p for p in studio.paths.media.iterdir() if p.is_dir())
     r = client.delete(f"/api/projects/{pid}")
     assert r.status_code == 200
-    assert not (studio.paths.projects / f"{pid}.drift").exists()
+    assert not (studio.paths.projects / f"{pid}.scriptcut").exists()
     assert not media_dir.exists()
     trash = studio.paths.temp / "trash"
-    assert (trash / pid / f"{pid}.drift").is_file()
+    assert (trash / pid / f"{pid}.scriptcut").is_file()
     assert client.get("/api/projects").json() == []
 
 
@@ -125,7 +125,7 @@ def test_open_response_has_no_paths(client, studio):
 
 def test_half_written_project_not_listed(client, studio):
     pid = make_project(studio)
-    (studio.paths.projects / f"{pid}.drift").unlink()
+    (studio.paths.projects / f"{pid}.scriptcut").unlink()
     assert client.get("/api/projects").json() == []
 
 

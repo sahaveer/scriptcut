@@ -1,6 +1,7 @@
 // Preview of the edited version: plays the original media and jumps over every cut.
 // Jumps 80 ms before a kept piece ends; a 120 ms watchdog catches anything timeupdate misses.
 import { h, button, fmtTime } from "./dom.js";
+import { registerPlayer, unregisterPlayer } from "./extensions.js";
 import { icon } from "./icons.js";
 
 const LOOKAHEAD = 0.08;
@@ -69,7 +70,8 @@ export function createPlayer(root, { onTime } = {}) {
     const e = editedAt(t);
     clock.textContent = `${fmtTime(e)} / ${fmtTime(total)}`;
     if (document.activeElement !== seek) seek.value = String(total ? Math.round((e / total) * 1000) : 0);
-    if (showCaptions) {
+    if (renderer) renderer.time(e);
+    else if (showCaptions) {
       // While paused, preview the next caption so the chosen style is always visible.
       const cue = cues.find((c) => c.start <= t && t < c.end) ||
         (media.paused ? (cues.find((c) => c.start >= t) || cues[0]) : null);
@@ -108,7 +110,8 @@ export function createPlayer(root, { onTime } = {}) {
     } else media.pause();
   }
 
-  return {
+  let renderer;
+  const player = {
     load(project) {
       keeps = project.keep_segments || [];
       total = editedDuration(keeps);
@@ -127,7 +130,16 @@ export function createPlayer(root, { onTime } = {}) {
         src = project.media.url;
         media.src = src;
       }
+      renderer?.update(project);
       paint();
+    },
+    flush() { return renderer?.flush?.(); },
+    destroy() {
+      clearInterval(watchdog);
+      media.pause();
+      unregisterPlayer(player);
+      renderer?.destroy();
+      renderer = null;
     },
     toggle,
     seekRaw(t, play) {
@@ -137,4 +149,6 @@ export function createPlayer(root, { onTime } = {}) {
     pause() { media.pause(); },
     get element() { return media; },
   };
+  renderer = registerPlayer(player, frame);
+  return player;
 }

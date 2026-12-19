@@ -92,7 +92,7 @@ def test_delete_refused_while_job_runs(client, studio, app):
         assert r.status_code == 409 and "finish" in r.json()["detail"]
     finally:
         release.set()
-    assert (studio.paths.projects / f"{pid}.drift").is_file()
+    assert (studio.paths.projects / f"{pid}.scriptcut").is_file()
 
 
 def test_delete_with_open_media_file_changes_nothing(client, studio):
@@ -103,7 +103,7 @@ def test_delete_with_open_media_file_changes_nothing(client, studio):
     if r.status_code == 200:
         pytest.skip("this filesystem allows renaming folders with open files")
     assert r.status_code == 409
-    assert (studio.paths.projects / f"{pid}.drift").is_file() and media.is_file()
+    assert (studio.paths.projects / f"{pid}.scriptcut").is_file() and media.is_file()
     assert [p["id"] for p in client.get("/api/projects").json()] == [pid]
 
 

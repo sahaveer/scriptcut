@@ -101,9 +101,15 @@ def time_saved(page):
 @pytest.mark.parametrize("viewport", [DESKTOP, PHONE], ids=["desktop", "phone"])
 def test_setup_gating(browser, server, viewport):
     page, errors = open_page(browser, server, viewport)
-    page.route("**/api/setup/status", lambda route: route.fulfill(json={
-        "ffmpeg": {"ok": False, "source": None, "version": None},
-        "model": {"ok": False, "size": 1_622_000_000}, "disk_free_gb": 120.0, "ready": False}))
+    status = page.request.get(f"{server['base']}/api/setup/status").json()
+    status.update(
+        ffmpeg={"ok": False, "source": None, "version": None},
+        model={**status["model"], "ok": False},
+        models=[{**model, "installed": False, "active": False, "fits_gpu": None} for model in status["models"]],
+        active_model=None, device="cpu", gpu={"available": False, "name": None, "vram_gb": None},
+        disk_free_gb=120.0, ready=False,
+    )
+    page.route("**/api/setup/status", lambda route: route.fulfill(json=status))
     page.reload()
     page.wait_for_selector(".setup")
     assert page.is_visible("text=Set up ScriptCut")

@@ -1,23 +1,28 @@
 """Project state: one active project, edits with revisions, undo / redo, atomic saves.
 
 Layout (all inside config folders, never paths from the browser):
-  projects/<id>.drift   the project (.drift version 11, written atomically with a .bak)
-  projects/<id>.json    ScriptCut metadata: name, media ids, suggestions, captions switch
+  projects/<id>.scriptcut   the project (scriptcut/project_format.py, written atomically with a .bak)
+  projects/<id>.drift + <id>.json   the previous format; migrated on list and open, never changed
   media/<media_id>/<sanitised file name>
+
+Every read and write of project files happens under `Studio.lock`.
 """
 from __future__ import annotations
 
 import copy
 import json
+import logging
 import os
 import re
 import shutil
 import threading
 import time
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+from scriptcut import project_format
 from scriptcut.config import Paths
 
 ID_RE = re.compile(r"^[a-f0-9]{32}$")
@@ -28,10 +33,13 @@ MODEL_EDIT_FIELDS = (
     "words", "silences", "timeline_order", "cut_edges", "caption_style", "caption_cues",
     "caption_emphasis_groups", "tail_padding_sec", "lead_in_sec", "sentence_gap_sec",
     "intra_sentence_clamp_sec", "active_pacing_profile",
+    "caption_transcript_words", "caption_seam_word_ids", "caption_word_entries", "caption_style_fields",
 )
 META_EDIT_FIELDS = ("suggestions", "captions_enabled", "pacing")
 PACING_LEVELS = ("tight", "natural", "relaxed")
 CAPTION_PRESETS = ("bold_pop", "clean", "neon", "bilingual")
+
+log = logging.getLogger("scriptcut.state")
 
 
 class Conflict(Exception):
@@ -50,18 +58,6 @@ def valid_id(value: str) -> bool:
     return bool(ID_RE.match(value or ""))
 
 
-def _write_json_atomic(path: Path, data: Dict[str, Any]) -> None:
-    tmp = path.with_name(path.name + "." + uuid.uuid4().hex + ".tmp")
-    try:
-        with tmp.open("x", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
-    finally:
-        tmp.unlink(missing_ok=True)
-
-
 class Studio:
     def __init__(self, paths: Paths):
         self.paths = paths
@@ -72,17 +68,38 @@ class Studio:
         self.revision: str = ""
         self._undo: List[Dict[str, Any]] = []
         self._redo: List[Dict[str, Any]] = []
+        self.sections: Dict[str, Any] = {}       # `extensions` of the open project, as loaded
+        self.layout: Optional[Dict[str, Any]] = None
+        self._section_handlers: Dict[str, tuple] = {}
+        self._handler_failed: set = set()
+        self._skipped: set = set()               # files already logged as unreadable
+        self._unknown: Dict[str, Any] = {}       # keys of the open file this version does not write itself
+        self.assets: List[Dict[str, Any]] = []   # `media.assets` of the open project
+        self._failed_migrations: Dict[str, tuple] = {}  # pid -> (drift mtime_ns, json mtime_ns) that failed
 
     # ---------- ids and files ----------
     @staticmethod
     def new_id() -> str:
         return uuid.uuid4().hex
 
+    def project_path(self, pid: str) -> Path:
+        return self.paths.projects / f"{pid}{project_format.SUFFIX}"
+
     def drift_path(self, pid: str) -> Path:
+        """Previous format, read only for migration."""
         return self.paths.projects / f"{pid}.drift"
 
     def meta_path(self, pid: str) -> Path:
+        """Previous format, read only for migration."""
         return self.paths.projects / f"{pid}.json"
+
+    def asset_file(self, media_id: str) -> Optional[Path]:
+        """The file of an asset of the open project; None for any other id."""
+        with self.lock:
+            if self.active is None or not any(isinstance(a, dict) and a.get("media_id") == media_id
+                                              for a in self.assets):
+                return None
+            return self.media_file(media_id)
 
     def media_file(self, media_id: str) -> Optional[Path]:
         if not valid_id(media_id):
@@ -93,30 +110,85 @@ class Studio:
         files = [p for p in folder.iterdir() if p.is_file() and not p.name.endswith((".part", ".tmp"))]
         return files[0] if files else None
 
-    def _read_meta(self, pid: str) -> Optional[Dict[str, Any]]:
+    def _skip_once(self, key: str, message: str, *args) -> None:
+        if key not in self._skipped:
+            self._skipped.add(key)
+            log.warning(message, *args)
+
+    def _read_doc(self, pid: str) -> Optional[Dict[str, Any]]:
+        with self.lock:
+            path = self.project_path(pid)
+            if not valid_id(pid) or not path.is_file():
+                return None
+            try:
+                return project_format.read_document(path)
+            except (OSError, ValueError) as exc:
+                self._skip_once(f"read:{pid}", "project %s left out: %s", pid, exc)
+                return None
+
+    def _read_legacy_meta(self, pid: str) -> Optional[Dict[str, Any]]:
         try:
             data = json.loads(self.meta_path(pid).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return None
         return data if isinstance(data, dict) else None
 
+    def _read_meta(self, pid: str) -> Optional[Dict[str, Any]]:
+        """Flat metadata of any project (the previous format's .json when not migrated yet)."""
+        with self.lock:
+            doc = self._read_doc(pid)
+            if doc is not None:
+                return project_format.flat_meta(doc)
+            if self.project_path(pid).exists():
+                return None
+            return self._read_legacy_meta(pid)
+
+    def _migrate(self, pid: str) -> bool:
+        """Convert a previous-format pair once. True when the project file exists afterwards."""
+        with self.lock:
+            if self.project_path(pid).exists():
+                return True
+            drift, meta_file = self.drift_path(pid), self.meta_path(pid)
+            if not (valid_id(pid) and drift.is_file() and meta_file.is_file()):
+                return False
+            try:
+                stamp = (drift.stat().st_mtime_ns, meta_file.stat().st_mtime_ns)
+            except OSError:
+                return False
+            if self._failed_migrations.get(pid) == stamp:
+                return False  # failed before and neither file changed since
+            meta = self._read_legacy_meta(pid) or {}
+            media = self.media_file(str(meta.get("media_id") or ""))
+            try:
+                project_format.migrate_drift_pair(drift, meta_file, self.project_path(pid), media_path=media)
+            except project_format.MigrationError as exc:
+                self._failed_migrations[pid] = stamp
+                log.warning("project %s not migrated: %s", pid, exc)
+                return False
+            self._failed_migrations.pop(pid, None)
+            log.info("project %s migrated to the ScriptCut project format", pid)
+            return True
+
     # ---------- listing ----------
     def list_projects(self) -> List[Dict[str, Any]]:
         out = []
-        for meta_file in self.paths.projects.glob("*.json"):
-            pid = meta_file.stem
-            if not valid_id(pid) or not self.drift_path(pid).is_file():
-                continue  # half-written projects are never shown
-            meta = self._read_meta(pid)
-            if not meta:
-                continue
-            out.append({
-                "id": pid,
-                "name": meta.get("name") or "Untitled",
-                "modified": meta.get("modified") or meta_file.stat().st_mtime,
-                "duration": float(meta.get("duration") or 0.0),
-                "has_video": meta.get("kind") == "video",
-            })
+        with self.lock:
+            for drift in self.paths.projects.glob("*.drift"):
+                if valid_id(drift.stem):
+                    self._migrate(drift.stem)
+            for path in self.paths.projects.glob("*" + project_format.SUFFIX):
+                pid = path.stem
+                doc = self._read_doc(pid)
+                if doc is None:
+                    continue  # unreadable or half-written projects are never shown
+                meta, media = doc["meta"], doc["media"]
+                out.append({
+                    "id": pid,
+                    "name": meta.get("name") or "Untitled",
+                    "modified": meta.get("modified") or path.stat().st_mtime,
+                    "duration": float(meta.get("duration") or 0.0),
+                    "has_video": media.get("kind") == "video",
+                })
         out.sort(key=lambda p: p["modified"], reverse=True)
         return out
 
@@ -137,7 +209,6 @@ class Studio:
         if prepare:
             suggestions = prepare(model) or suggestions
         model.repack_caption_cues()
-        model.save_to_drift_file(str(self.drift_path(pid)))
         now = time.time()
         meta = {
             "id": pid, "name": name, "created": now, "modified": now, "kind": kind,
@@ -146,44 +217,187 @@ class Studio:
             "suggestions": suggestions or [], "captions_enabled": False, "pacing": "natural",
             "export_count": 0,
         }
-        _write_json_atomic(self.meta_path(pid), meta)  # written last: the project is valid only now
+        with self.lock:
+            doc = project_format.to_document(model, meta, {}, None, uuid.uuid4().hex)
+            project_format.write_atomic(self.project_path(pid), doc)  # one file: valid once written
         return pid
 
-    def open(self, pid: str) -> Dict[str, Any]:
-        from scriptcut.engine.drift_schema import DriftProjectModel
-
+    def _load(self, pid: str):
+        """(model, meta, sections, layout, revision, unknown) of a project file; migrates a previous pair first."""
         with self.lock:
             if not valid_id(pid):
                 raise ValueError("bad id")
-            meta = self._read_meta(pid)
-            if not meta or not self.drift_path(pid).is_file():
+            self._migrate(pid)
+            doc = self._read_doc(pid)
+            if doc is None:
                 raise NotFound(pid)
-            media = self.media_file(meta.get("media_id", ""))
-            model = DriftProjectModel.load_from_drift_file(str(self.drift_path(pid)))
-            if media is not None:
-                model.video_path = str(media)
-            self.active, self.active_id, self.meta = model, pid, meta
+            media = self.media_file(str(doc["media"].get("media_id") or ""))
+            try:
+                model, meta, sections, layout = project_format.from_document(doc, media)
+            except (KeyError, TypeError, ValueError) as exc:
+                log.warning("project %s could not be read: %s", pid, exc)
+                raise NotFound(pid) from exc
+            model._saved_path = str(self.project_path(pid))  # audio cache sits next to the project
+            return model, meta, sections, layout, doc.get("revision"), project_format.unknown_parts(doc)
+
+    def read_model(self, pid: str):
+        """(model, meta) of any project; the open project is returned as it is in memory."""
+        with self.lock:
+            if pid == self.active_id and self.active is not None:
+                return self.active, self.meta
+            model, meta = self._load(pid)[:2]
+            return model, meta
+
+    def open(self, pid: str) -> Dict[str, Any]:
+        with self.lock:
+            model, meta, sections, layout, revision, unknown = self._load(pid)
+            self.active, self.active_id, self.meta, self._unknown = model, pid, meta, unknown
+            held = (unknown.get("media") or {}).get("assets")
+            self.assets = [a for a in held if isinstance(a, dict)] if isinstance(held, list) else []
+            self.sections, self.layout = self._sections_loaded(dict(sections)), layout
             self._undo, self._redo = [], []
-            self.revision = uuid.uuid4().hex
+            self.revision = revision if valid_id(str(revision or "")) else uuid.uuid4().hex
             return self.response()
 
     def close(self) -> None:
         with self.lock:
             self.active, self.active_id, self.meta = None, None, {}
+            self.sections, self.layout, self._handler_failed, self._unknown = {}, None, set(), {}
+            self.assets = []
             self._undo, self._redo = [], []
             self.revision = uuid.uuid4().hex
 
+    # ---------- extension sections ----------
+    def register_section_handler(self, name: str, on_load: Callable[[dict], dict],
+                                 on_save: Callable[[dict], dict]) -> None:
+        with self.lock:
+            self._section_handlers[name] = (on_load, on_save)
+
+    def _sections_loaded(self, sections: Dict[str, Any]) -> Dict[str, Any]:
+        self._handler_failed = set()
+        for name, (on_load, _) in self._section_handlers.items():
+            if name not in sections:
+                continue
+            try:
+                result = on_load(copy.deepcopy(sections[name]))
+                if not isinstance(result, dict):
+                    raise TypeError("on_load must return a dict")
+                sections[name] = result
+            except Exception:
+                log.exception("section %s: on_load failed; the section is kept as stored", name)
+                self._handler_failed.add(name)
+        return sections
+
+    def _sections_for_save(self) -> Dict[str, Any]:
+        out = {}
+        for name, data in self.sections.items():
+            handler = self._section_handlers.get(name)
+            if handler and name not in self._handler_failed:
+                try:
+                    result = handler[1](copy.deepcopy(data))
+                    if not isinstance(result, dict):
+                        raise TypeError("on_save must return a dict")
+                    out[name] = result
+                    continue
+                except Exception:
+                    log.exception("section %s: on_save failed; the section is saved as held", name)
+            out[name] = data
+        return out
+
+    def section(self, ext_id: str) -> Dict[str, Any]:
+        with self.lock:
+            self.require_active()
+            return copy.deepcopy(self.sections.get(ext_id, {}))
+
+    def set_section(self, revision: str, ext_id: str, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Replace an extension's section. Bumps the project revision; never an undo entry."""
+        from scriptcut.extensions import ID_PATTERN  # here: extensions.py imports this module
+
+        if not isinstance(ext_id, str) or not ID_PATTERN.match(ext_id) or not isinstance(data, dict):
+            raise ValueError("a section needs a valid extension id and an object")
+        with self.lock:
+            self._check(revision)
+            had, old = ext_id in self.sections, self.sections.get(ext_id)
+            failed = ext_id in self._handler_failed
+            self.sections[ext_id] = copy.deepcopy(data)
+            self._handler_failed.discard(ext_id)
+            new_revision = uuid.uuid4().hex
+            try:
+                self._save(new_revision)
+            except Exception:
+                if had:
+                    self.sections[ext_id] = old
+                else:
+                    self.sections.pop(ext_id, None)
+                if failed:
+                    self._handler_failed.add(ext_id)
+                raise
+            self.revision = new_revision
+            return self.response()
+
+    # ---------- assets ----------
+    def add_asset(self, revision: str, media_id: str, kind: str, name: str) -> Dict[str, Any]:
+        """Record an extra media file (B-roll, sound effect) of the open project. Bumps the project
+        revision; never an undo entry, so undo cannot remove an asset."""
+        with self.lock:
+            self._check(revision)
+            record = {"media_id": media_id, "kind": kind, "name": name,
+                      "added": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+            self.assets.append(record)
+            new_revision = uuid.uuid4().hex
+            try:
+                self._save(new_revision)
+            except Exception:
+                self.assets.pop()
+                raise
+            self.revision = new_revision
+            return self.response()
+
+    # ---------- shared caption state ----------
+    @property
+    def caption_revision(self) -> str:
+        with self.lock:
+            return project_format.caption_revision(self.require_active())
+
+    def set_caption_layout(self, caption_revision: str, layout: Dict[str, Any]) -> None:
+        """Save a measured layout for the current captions. No revision bump."""
+        if not isinstance(layout, dict):
+            raise ValueError("a layout must be an object")
+        with self.lock:
+            if caption_revision != self.caption_revision:
+                raise Conflict("The captions changed since this layout was measured.")
+            old = self.layout
+            self.layout = {**copy.deepcopy(layout), "caption_revision": caption_revision}
+            try:
+                self._write(self.revision)
+            except Exception:
+                self.layout = old
+                raise
+
+    def caption_layout(self) -> Optional[Dict[str, Any]]:
+        """The saved layout, only while it matches the current captions."""
+        with self.lock:
+            if self.active is None or not self.layout:
+                return None
+            if self.layout.get("caption_revision") != self.caption_revision:
+                return None
+            return copy.deepcopy(self.layout)
+
     def delete(self, pid: str) -> None:
         with self.lock:
+            if not valid_id(pid):
+                raise NotFound(pid)
             meta = self._read_meta(pid)
-            if meta is None and not self.drift_path(pid).exists():
+            if meta is None and not any(self.paths.projects.glob(f"{pid}.*")):
                 raise NotFound(pid)
             trash = self.paths.temp / "trash" / pid
             trash.mkdir(parents=True, exist_ok=True)
             # Plain renames (same drive), media first: if a file is in use, nothing has moved yet,
             # and every rename already done is put back.
             moves = []
-            for mid in {(meta or {}).get("media_id"), (meta or {}).get("proxy_id"), *((meta or {}).get("old_media") or [])}:
+            doc = self._read_doc(pid)
+            assets = set(project_format.asset_media_ids(doc)) if doc else set()
+            for mid in assets | {(meta or {}).get("media_id"), (meta or {}).get("proxy_id"), *((meta or {}).get("old_media") or [])}:
                 if mid and valid_id(mid) and (self.paths.media / mid).is_dir():
                     moves.append((self.paths.media / mid, trash / f"media-{mid}"))
             moves += [(f, trash / f.name) for f in self.paths.projects.glob(f"{pid}.*")]
@@ -223,10 +437,15 @@ class Studio:
         for f in META_EDIT_FIELDS:
             self.meta[f] = copy.deepcopy(snap[f"meta:{f}"])
 
-    def _save(self) -> None:
-        self.active.save_to_drift_file(str(self.drift_path(self.active_id)))
+    def _write(self, revision: str) -> None:
+        unknown = {**self._unknown, "media": {**(self._unknown.get("media") or {}), "assets": self.assets}}
+        doc = project_format.to_document(self.active, self.meta, self._sections_for_save(), self.layout, revision,
+                                         unknown=unknown)
+        project_format.write_atomic(self.project_path(self.active_id), doc)
+
+    def _save(self, revision: str) -> None:
         self.meta["modified"] = time.time()
-        _write_json_atomic(self.meta_path(self.active_id), self.meta)
+        self._write(revision)
 
     def _check(self, revision: str) -> None:
         self.require_active()
@@ -243,14 +462,15 @@ class Studio:
                     self.active.prune_cut_edges()
                 if hasattr(self.active, "sync_caption_cues"):
                     self.active.sync_caption_cues()
-                self._save()
+                new_revision = uuid.uuid4().hex
+                self._save(new_revision)
             except Exception:
                 self._restore(before)
                 raise
             self._undo.append(before)
             del self._undo[:-UNDO_LIMIT]
             self._redo.clear()
-            self.revision = uuid.uuid4().hex
+            self.revision = new_revision
             return self.response()
 
     def _step(self, revision: str, source: List, target: List) -> Dict[str, Any]:
@@ -261,14 +481,15 @@ class Studio:
             current = self._snapshot()
             snap = source.pop()
             self._restore(snap)
+            new_revision = uuid.uuid4().hex
             try:
-                self._save()
+                self._save(new_revision)
             except Exception:
                 self._restore(current)
                 source.append(snap)
                 raise
             target.append(current)
-            self.revision = uuid.uuid4().hex
+            self.revision = new_revision
             return self.response()
 
     def undo(self, revision: str) -> Dict[str, Any]:
@@ -300,14 +521,15 @@ class Studio:
                 self.meta.setdefault("old_media", []).append(self.meta.get("media_id"))
                 self.meta.update(media_id=media_id, kind=kind, proxy_id=None,
                                  duration=round(float(model.raw_duration), 3))
-                self._save()
+                new_revision = uuid.uuid4().hex
+                self._save(new_revision)
             except Exception:
                 for k, v in old.items():
                     setattr(model, k, v)
                 self.meta.clear()
                 self.meta.update(old_meta)
                 raise
-            self.revision = uuid.uuid4().hex
+            self.revision = new_revision
             return self.response()
 
     def set_meta(self, **values) -> None:
@@ -315,17 +537,16 @@ class Studio:
         with self.lock:
             self.meta.update(values)
             if self.active_id:
-                _write_json_atomic(self.meta_path(self.active_id), self.meta)
+                self._write(self.revision)
 
     def set_project_meta(self, pid: str, **values) -> None:
         """Update metadata of any project (e.g. its preview proxy once ready)."""
         with self.lock:
             if pid == self.active_id:
                 return self.set_meta(**values)
-            meta = self._read_meta(pid)
-            if meta is not None:
-                meta.update(values)
-                _write_json_atomic(self.meta_path(pid), meta)
+            doc = self._read_doc(pid)
+            if doc is not None:  # every other section is written back exactly as read
+                project_format.write_atomic(self.project_path(pid), project_format.update_meta(doc, values))
 
     # ---------- response ----------
     def response(self) -> Dict[str, Any]:
@@ -335,10 +556,13 @@ class Studio:
         media_id = meta.get("proxy_id") or meta.get("media_id")
         keeps = model.compute_keep_segments()
         summary = model.get_summary()
+        captions_doc = project_format.captions_document(model, keeps)
         return {
             "project_id": self.active_id,
             "name": meta.get("name") or model.project_name,
             "revision": self.revision,
+            "caption_revision": captions_doc["revision"],
+            "section_revisions": {k: project_format.section_revision(v) for k, v in self.sections.items()},
             "summary": summary,
             "words": [{k: w.get(k) for k in ("id", "word", "start", "end", "is_deleted")} for w in model.words],
             "pauses": [{"index": i, "start": s.get("start"), "end": s.get("end"),
@@ -351,6 +575,7 @@ class Studio:
                 "preset": model.caption_style if model.caption_style in CAPTION_PRESETS else "bold_pop",
                 "cues": [{"start": c.get("start"), "end": c.get("end"), "text": c.get("text")}
                          for c in (model.caption_cues or [])],
+                "doc": captions_doc,
             },
             "pacing": meta.get("pacing") or "natural",
             "canvas": {"width": model.width, "height": model.height, "fps": model.fps},

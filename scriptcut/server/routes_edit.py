@@ -146,15 +146,8 @@ def build(app: FastAPI) -> APIRouter:
     @r.get("/projects/{project_id:path}/srt")
     def srt(project_id: str):
         check_id(project_id)
-        if project_id == studio.active_id:
-            model, name = studio.active, studio.meta.get("name") or "captions"
-        else:
-            meta = studio._read_meta(project_id)
-            if not meta or not studio.drift_path(project_id).is_file():
-                raise HTTPException(404, "Not found")
-            from scriptcut.engine.drift_schema import DriftProjectModel
-            model = DriftProjectModel.load_from_drift_file(str(studio.drift_path(project_id)))
-            name = meta.get("name") or "captions"
+        model, meta = studio_call(studio.read_model, project_id)
+        name = meta.get("name") or "captions"
         if not model.caption_cues:
             model.repack_caption_cues()
         text = model.export_srt_content()

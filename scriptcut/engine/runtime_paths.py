@@ -17,11 +17,8 @@ def configure_local_engines():
     return directory
 
 
-def bundled_model():
-    override = os.environ.get('SCRIPTCUT_MODEL')
-    if override:
-        return override
-    found = config.model_dir()
+def bundled_model(models_dir: Path | None = None):
+    found = config.model_dir(models_dir)
     return str(found) if found else None
 
 

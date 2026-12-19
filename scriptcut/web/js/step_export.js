@@ -1,6 +1,7 @@
 // Step 4: export. One button; two options; then "Open folder" and "Play".
 import { api, waitForJob } from "./api.js";
 import { h, button, clear, fmtTime, toast } from "./dom.js";
+import { flushAll } from "./extensions.js";
 import { state } from "./state.js";
 
 function toggle(label, hint, on) {
@@ -36,14 +37,31 @@ export function renderExport(root, { onBack }) {
       h("p", { class: "quality" }, h("span", { text: "Quality" }), h("span", { class: "muted", text: "Same as original" }))),
     go, bar, step, done);
 
+  const extras = new Map();
+  go.disabled = true;
+  api.get("/api/export/options").then(options => {
+    for (const option of options) {
+      if (!option.available) continue;
+      const control = toggle(option.label, "Save an additional file", option.default);
+      extras.set(option.key, { control, label: option.label });
+      card.querySelector(".quality").before(control);
+    }
+    go.disabled = false;
+  }).catch(() => {
+    step.textContent = "Could not load export options. Reopen Export to retry.";
+  });
+
   go.addEventListener("click", async () => {
     go.disabled = true;
     done.hidden = true;
     bar.hidden = false;
     bar.classList.add("is-active");
     try {
+      await flushAll();
       const { job_id } = await api.post("/api/export", {
         revision: state.project.revision,
+        options: Object.fromEntries(Array.from(extras, ([key, { control }]) =>
+          [key, control.getAttribute("aria-checked") === "true"])),
         enhance_voice: voice.getAttribute("aria-checked") === "true",
         srt: srt.getAttribute("aria-checked") === "true",
       });
@@ -58,6 +76,13 @@ export function renderExport(root, { onBack }) {
         button("Open folder", { kind: "primary", icon: "folder", onclick: () => api.post(`/api/exports/${result.export_id}/reveal`).catch((e) => toast(e.message, "error")) }),
         button("Play", { icon: "play", onclick: () => { video.src = `/api/exports/${result.export_id}/file`; video.hidden = false; video.play().catch(() => {}); } }),
         video);
+      for (const file of result.outputs || []) {
+        done.append(h("a", { href: `/api/exports/${file.export_id}/file`, download: file.filename,
+          text: `Download ${file.filename}` }));
+      }
+      for (const error of result.option_errors || []) {
+        done.append(h("p", { role: "alert", text: `${extras.get(error.key)?.label || error.key}: ${error.message}` }));
+      }
       done.hidden = false;
       go.querySelector("span").textContent = "Export again";
     } catch (err) {

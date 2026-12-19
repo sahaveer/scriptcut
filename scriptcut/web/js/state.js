@@ -28,6 +28,7 @@ export async function reloadProject() {
 }
 
 let queue = Promise.resolve();
+export function editsSettled() { return queue; }
 
 // POST an edit with the current revision. A stale revision reloads the project and says so.
 export function edit(url, body = {}) {

@@ -22,15 +22,24 @@ with other apps; remove it from Windows Settings > Apps only if nothing else nee
 
 ## First run
 
-Your browser opens on the setup screen. It downloads two tools once:
+Your browser opens on the setup screen. To get started, install FFmpeg and one speech model of your choice.
 
 | Tool | Size | Why |
 | --- | --- | --- |
 | FFmpeg (LGPL build) | about 82 MB | reads and exports video |
-| Whisper speech model (large-v3-turbo) | about 1.6 GB | turns speech into a transcript |
+| One speech model of your choice | about 0.49 to 3.1 GB | turns speech into a transcript |
 
-Both are pinned and checked, and downloads resume if the connection drops. You need about 3 GB
-free. If FFmpeg is already installed on your PC, ScriptCut uses it.
+| Speech model | Download size | Approx. GPU memory | Note |
+| --- | --- | --- | --- |
+| Small | 0.49 GB | 1 GB | Fastest, least accurate. For slow PCs. |
+| Medium | 1.53 GB | 2.5 GB | Balanced. |
+| Large v3 Turbo (recommended) | 1.62 GB | 2.5 GB | Best balance of speed and accuracy. |
+| Large v3 | 3.09 GB | 4.5 GB | Most accurate, about twice as slow as Turbo. |
+
+All four models cover 99 languages and run on CPU. ScriptCut can also use a supported NVIDIA
+GPU. You can install several models and choose which one ScriptCut uses. Downloads are checked
+against pinned hashes and resume if the connection drops. Allow the model's download size plus
+about 1 GB of free space. If FFmpeg is already installed on your PC, ScriptCut uses it.
 
 Then the four steps: **Add** a recording, wait for the **AI first cut**, **Review** the transcript
 (click words to cut them), and **Export** an MP4 and an SRT caption file.
@@ -55,3 +64,10 @@ py -3.12 -m venv .venv
 ```
 
 Tests that render video need FFmpeg on PATH.
+
+## Extensions
+
+ScriptCut loads compatible API v1 extensions from `%LOCALAPPDATA%\ScriptCut\extensions`
+when it starts. Only install extensions you trust. They run locally and may add editing
+steps, a caption preview, or extra files to Export. Projects use the `.scriptcut`
+format and retain extension data when you open them without the extension.

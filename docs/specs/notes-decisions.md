@@ -137,3 +137,4 @@ Each line: what was decided — why — what it costs if wrong.
 - 2026-12-12: the measured-layout caption burner (burned captions drawn from the Storyboard layout) landed
   in the paid Studio only. It is not part of the free core: there is no Storyboard here and the caption
   burner test stays skipped. No code change was needed here before publishing.
+- 2026-12-13: Setup supports multiple pinned Whisper models and saves the active model and CPU or GPU choice in the models folder. Existing Turbo installs remain usable without settings.

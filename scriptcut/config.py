@@ -2,20 +2,24 @@ r"""Every path ScriptCut uses comes from here.
 
 Defaults (Windows):
   Documents\ScriptCut\{projects,media,exports,temp}   - the user's own work
-  %LOCALAPPDATA%\ScriptCut\{tools,models,runtime}    - downloaded tools and models
+  %LOCALAPPDATA%\ScriptCut\{tools,models,runtime,extensions}    - downloaded tools, models and add-ons
 
 Each folder can be overridden with SCRIPTCUT_<NAME>_DIR (e.g. SCRIPTCUT_PROJECTS_DIR).
 """
 from __future__ import annotations
 
+import json
 import os
 import shutil
+import stat
+import tempfile
 from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Optional
 
 MODEL_NAME = "faster-whisper-large-v3-turbo"
 MODEL_REPO = "mobiuslabsgmbh/faster-whisper-large-v3-turbo"
+SETUP_MANIFEST = Path(__file__).resolve().parent / "setup" / "manifest.json"
 
 
 class ToolMissing(RuntimeError):
@@ -31,6 +35,7 @@ class Paths:
     tools: Path
     models: Path
     runtime: Path
+    extensions: Path
 
     def ensure(self) -> "Paths":
         for f in fields(self):
@@ -95,6 +100,7 @@ def paths() -> Paths:
         "tools": local / "tools",
         "models": local / "models",
         "runtime": local / "runtime",
+        "extensions": local / "extensions",
     }
     resolved = {}
     for name, default in defaults.items():
@@ -138,12 +144,79 @@ def ffprobe_or_name() -> str:
         return "ffprobe"
 
 
-def model_dir() -> Optional[Path]:
-    """Folder holding the Whisper model (model.bin), or None if not installed."""
+def load_setup_manifest() -> dict:
+    return json.loads(SETUP_MANIFEST.read_text(encoding="utf-8"))
+
+
+def read_model_settings(models_dir: Path) -> tuple[Optional[str], str]:
+    try:
+        settings = json.loads((models_dir / "settings.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None, "cpu"
+    if isinstance(settings, dict):
+        model, device = settings.get("model"), settings.get("device")
+        if isinstance(model, str) and device in ("cpu", "gpu") and model in load_setup_manifest()["models"]:
+            return model, device
+    return None, "cpu"
+
+
+def write_model_settings(models_dir: Path, model: str, device: str) -> None:
+    models_dir.mkdir(parents=True, exist_ok=True)
+    tmp = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=models_dir, delete=False)
+    temp_path = Path(tmp.name)
+    try:
+        with tmp:
+            json.dump({"model": model, "device": device}, tmp)
+        temp_path.replace(models_dir / "settings.json")
+    finally:
+        temp_path.unlink(missing_ok=True)
+
+
+def model_complete(folder: Path, files: list) -> bool:
+    try:
+        for entry in files:
+            info = (folder / entry["name"]).stat()
+            if not stat.S_ISREG(info.st_mode) or info.st_size != entry["size"]:
+                return False
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return True
+
+
+def installed_models(models_dir: Path, catalog: dict) -> dict[str, Path]:
+    installed = {}
+    for model_id, spec in catalog.items():
+        folder = models_dir / spec["folder"]
+        if model_complete(folder, spec["files"]):
+            installed[model_id] = folder
+    return installed
+
+
+def default_model(catalog: dict) -> str:
+    return next(model_id for model_id, spec in catalog.items() if spec["default"])
+
+
+def active_model(catalog: dict, installed: dict, preferred: Optional[str]) -> Optional[str]:
+    if preferred in installed:
+        return preferred
+    default = default_model(catalog)
+    return default if default in installed else next(iter(installed), None)
+
+
+def model_override() -> Optional[Path]:
     override = os.environ.get("SCRIPTCUT_MODEL")
     if override and (Path(override) / "model.bin").is_file():
         return Path(override)
-    candidate = paths().models / MODEL_NAME
-    if (candidate / "model.bin").is_file():
-        return candidate
     return None
+
+
+def model_dir(models_dir: Optional[Path] = None) -> Optional[Path]:
+    """Resolve the override or the selected complete model folder."""
+    override = model_override()
+    if override is not None:
+        return override
+    models_dir = models_dir or paths().models
+    catalog = load_setup_manifest()["models"]
+    installed = installed_models(models_dir, catalog)
+    preferred, _ = read_model_settings(models_dir)
+    return installed.get(active_model(catalog, installed, preferred))

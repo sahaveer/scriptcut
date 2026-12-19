@@ -2,6 +2,7 @@
 import tempfile
 from pathlib import Path
 
+from scriptcut import config
 from scriptcut.engine.drift_schema import DriftProjectModel
 from scriptcut.engine import transcriber
 
@@ -35,7 +36,23 @@ def test_transcriber_defaults_cpu_int8(monkeypatch):
 def test_transcriber_uses_installed_model(monkeypatch, tmp_path):
     monkeypatch.delenv("SCRIPTCUT_MODEL", raising=False)
     monkeypatch.setenv("SCRIPTCUT_MODELS_DIR", str(tmp_path))
-    model = tmp_path / "faster-whisper-large-v3-turbo"
+    manifest = config.load_setup_manifest()
+    spec = manifest["models"]["large-v3-turbo"]
+    spec["files"] = [{"name": "model.bin", "size": 1}]
+    monkeypatch.setattr(config, "load_setup_manifest", lambda: manifest)
+    model = tmp_path / spec["folder"]
     model.mkdir()
     (model / "model.bin").write_bytes(b"x")
     assert transcriber.AudioTranscriber().model_source() == str(model)
+
+
+def test_transcriber_uses_saved_device_with_environment_override(monkeypatch, tmp_path):
+    monkeypatch.delenv("SCRIPTCUT_DEVICE", raising=False)
+    monkeypatch.delenv("SCRIPTCUT_COMPUTE_TYPE", raising=False)
+    monkeypatch.setenv("SCRIPTCUT_MODELS_DIR", str(tmp_path))
+    config.write_model_settings(tmp_path, "small", "gpu")
+    t = transcriber.AudioTranscriber()
+    assert (t.device, t.compute_type) == ("cuda", "float16")
+    monkeypatch.setenv("SCRIPTCUT_DEVICE", "cpu")
+    t = transcriber.AudioTranscriber()
+    assert (t.device, t.compute_type) == ("cpu", "int8")

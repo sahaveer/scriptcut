@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 
@@ -8,7 +9,7 @@ from scriptcut import config
 
 @pytest.fixture
 def clean_env(monkeypatch, tmp_path):
-    for name in ("projects", "media", "exports", "temp", "tools", "models", "runtime"):
+    for name in ("projects", "media", "exports", "temp", "tools", "models", "runtime", "extensions"):
         monkeypatch.delenv(f"SCRIPTCUT_{name.upper()}_DIR", raising=False)
     monkeypatch.delenv("SCRIPTCUT_MODEL", raising=False)
     monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
@@ -27,6 +28,7 @@ def test_defaults_resolve_under_profile(clean_env):
     assert p.tools == local / "tools"
     assert p.models == local / "models"
     assert p.runtime == local / "runtime"
+    assert p.extensions == local / "extensions"
 
 
 def test_env_overrides_win(clean_env, monkeypatch):
@@ -56,9 +58,48 @@ def test_ffmpeg_found_in_tools_folder(clean_env, monkeypatch):
     assert Path(config.ffmpeg()) == target
 
 
-def test_model_dir(clean_env):
+def test_model_dir(clean_env, monkeypatch):
+    manifest = config.load_setup_manifest()
+    for spec in manifest["models"].values():
+        for entry in spec["files"]:
+            entry["size"] = 1
+    monkeypatch.setattr(config, "load_setup_manifest", lambda: manifest)
+    models = config.paths().models
+
+    def install(model_id):
+        spec = manifest["models"][model_id]
+        folder = models / spec["folder"]
+        folder.mkdir(parents=True)
+        for entry in spec["files"]:
+            (folder / entry["name"]).write_bytes(b"x")
+        return folder
+
     assert config.model_dir() is None
-    model = config.paths().models / config.MODEL_NAME
-    model.mkdir(parents=True)
-    (model / "model.bin").write_bytes(b"x")
-    assert config.model_dir() == model
+    medium = install("medium")
+    assert config.model_dir() == medium
+    small = install("small")
+    assert config.model_dir() == small
+    turbo = install("large-v3-turbo")
+    assert config.model_dir() == turbo
+    config.write_model_settings(models, "medium", "cpu")
+    assert config.model_dir() == medium
+    (medium / "config.json").write_bytes(b"wrong size")
+    assert config.model_dir() == turbo
+    monkeypatch.setenv("SCRIPTCUT_MODEL", str(clean_env))
+    assert config.model_dir() == turbo
+    (clean_env / "model.bin").write_bytes(b"x")
+    assert config.model_dir() == clean_env
+
+
+def test_model_settings(clean_env):
+    models = config.paths().models
+    settings = models / "settings.json"
+    assert config.read_model_settings(models) == (None, "cpu")
+    config.write_model_settings(models, "large-v3-turbo", "cpu")
+    config.write_model_settings(models, "small", "gpu")
+    assert json.loads(settings.read_text(encoding="utf-8")) == {"model": "small", "device": "gpu"}
+    assert config.read_model_settings(models) == ("small", "gpu")
+    assert list(models.iterdir()) == [settings]
+    for contents in ('{', '[]', '{"model": "small", "device": "cuda"}', '{"model": "unknown", "device": "gpu"}'):
+        settings.write_text(contents, encoding="utf-8")
+        assert config.read_model_settings(models) == (None, "cpu")

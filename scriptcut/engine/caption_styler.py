@@ -674,12 +674,15 @@ def apply_emphasis_groups(
     cues: List[Dict[str, Any]],
     groups: Optional[List[Dict[str, Any]]],
     style_key: str = "bold_pop",
+    word_entries: Optional[Dict[str, str]] = None,
 ) -> List[Dict[str, Any]]:
     """
     Merge each valid emphasis group into one emphasis cue, leaving every other cue as it is
     (manual SRT text / line breaks are kept for cues whose words did not change).
     A group is valid when all its word ids are present and contiguous, in order, in the stream.
     A cue still flagged as emphasis whose group is gone (unstitched) is re-split with the preset.
+    word_entries ({str(word_id): entry}) adds a per-word entry animation to whichever cue holds the word;
+    an entry stored on an emphasis group wins over it.
     """
     if not cues or any(not c.get("words") for c in cues):
         return list(cues or [])  # legacy cues without word data: leave untouched rather than drop text
@@ -688,6 +691,7 @@ def apply_emphasis_groups(
     flat = [(ci, w) for ci, c in enumerate(cues or []) for w in (c.get("words") or [])]
     by_ids = {tuple(w.get("id") for w in (c.get("words") or [])): c for c in cues or []}
     pos = {w.get("id"): i for i, (_, w) in enumerate(flat)}
+    global_entries = {str(k): v for k, v in (word_entries or {}).items() if v in KEY_WORD_ENTRIES}
 
     starts: Dict[int, Dict[str, Any]] = {}
     for g in groups or []:
@@ -705,6 +709,15 @@ def apply_emphasis_groups(
     buf: List[Dict[str, Any]] = []
     buf_ci: Optional[int] = None
 
+    def with_entries(cue: Dict[str, Any]) -> Dict[str, Any]:
+        if not global_entries:
+            return cue
+        ids = [str(w.get("id")) for w in (cue.get("words") or [])]
+        found = {wid: global_entries[wid] for wid in ids if wid in global_entries}
+        if found:
+            cue["key_entries"] = {**found, **(cue.get("key_entries") or {})}
+        return cue
+
     def flush():
         nonlocal buf, buf_ci
         if not buf:
@@ -714,11 +727,11 @@ def apply_emphasis_groups(
         same = orig_ids == [w.get("id") for w in buf]
         if orig.get("emphasis"):
             # unstitched (or broken) phrase: back to the preset's packing
-            out.extend(pack_words_into_cues(buf, style_key))
+            out.extend(with_entries(c) for c in pack_words_into_cues(buf, style_key))
         elif same:
-            out.append(dict(orig))
+            out.append(with_entries(dict(orig)))
         else:
-            out.append(_cue_from_words(buf, uppercase))
+            out.append(with_entries(_cue_from_words(buf, uppercase)))
         buf, buf_ci = [], None
 
     i = 0
@@ -733,8 +746,9 @@ def apply_emphasis_groups(
             style = g.get("style") if g.get("style") in EMPHASIS_STYLES else suggest_emphasis_style(words, keys)
             same = by_ids.get(tuple(w.get("id") for w in words))
             cue["text"] = recase_text(same.get("text", ""), words, keys) if same and same.get("text") else natural_text(words, keys)
-            we = {str(k): v for k, v in (g.get("word_entries") or {}).items()
-                  if v in KEY_WORD_ENTRIES and str(k) in {str(x) for x in keys}}
+            we = {wid: global_entries[wid] for wid in (str(x) for x in g["word_ids"]) if wid in global_entries}
+            we.update({str(k): v for k, v in (g.get("word_entries") or {}).items()
+                       if v in KEY_WORD_ENTRIES and str(k) in {str(x) for x in keys}})
             cue.update({"emphasis": True, "emphasis_style": style, "key_word_ids": keys, "key_entries": we,
                         "hold": g.get("hold") if g.get("hold") in HOLD_OPTIONS else None})
             out.append(cue)

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Optional
 
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
@@ -9,12 +10,13 @@ from fastapi.staticfiles import StaticFiles
 
 from scriptcut import __version__
 from scriptcut.config import Paths
+from scriptcut.extensions import load_extensions
 from scriptcut.server.security import SecurityMiddleware, cookie_name, token_matches
 
 WEB = Path(__file__).resolve().parent.parent / "web"
 
 
-def create_app(paths: Paths, token: str, port: int) -> FastAPI:
+def create_app(paths: Paths, token: str, port: int, extension_entries: Optional[list] = None) -> FastAPI:
     paths.ensure()
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, title="ScriptCut")
     app.state.paths = paths
@@ -31,6 +33,7 @@ def create_app(paths: Paths, token: str, port: int) -> FastAPI:
     app.include_router(api)
     for router in _feature_routers(app):
         app.include_router(router)
+    load_extensions(app, extension_entries)
 
     @app.get("/", include_in_schema=False)
     def index(request: Request, t: str | None = None):

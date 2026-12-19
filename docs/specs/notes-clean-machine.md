@@ -17,5 +17,15 @@ Windows Sandbox is not enabled on this PC, so the Sandbox run is still open.
 - First bootstrap attempt failed: pip run as `pip.whl\pip` refuses to install pip on Windows. Fixed by running
   pip as a module from the wheel through a `runpy` shim.
 
+2026-12-13, from the published repo: fresh `git clone` of the public `main` (`5c8e13b`) with `LOCALAPPDATA`
+pointed at an empty folder. `ScriptCut.bat --no-browser` bootstrapped Python and the packages (pip reused its
+wheel cache), then the setup screen's Install downloaded FFmpeg and the model in about 6.5 minutes; all six
+files matched their pins. Through the API: a 10 s spoken MP4 (Windows TTS) transcribed in 14 s to 22 words with
+one repeated-take suggestion and a browser preview proxy; export took 2 s: `hevc_nvenc`, HEVC `hvc1` plus AAC,
+7.7 s, with an SRT. The original sources answered, so the `deps-v1` mirror was only checked by direct download
+(tokenizer bytes matched; `model.bin` returned 200 with the full length).
+Files that the Claude desktop app writes to `%LOCALAPPDATA%` are stored under
+`AppData\Local\Packages\Claude_<id>\LocalCache\Local`. The owner's own terminal does not see them.
+
 Still to do: the same run in Windows Sandbox or on a fresh laptop from the GitHub ZIP, which also covers the
 Visual C++ runtime install.

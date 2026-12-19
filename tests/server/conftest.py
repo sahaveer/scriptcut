@@ -12,7 +12,7 @@ ORIGIN = BASE
 
 @pytest.fixture
 def paths(tmp_path):
-    p = config.Paths(*(tmp_path / n for n in ("projects", "media", "exports", "temp", "tools", "models", "runtime")))
+    p = config.Paths(*(tmp_path / n for n in ("projects", "media", "exports", "temp", "tools", "models", "runtime", "extensions")))
     return p.ensure()
 
 
@@ -34,3 +34,34 @@ def client(app):
         r = c.get(f"/?t={TOKEN}", follow_redirects=False)
         assert r.status_code in (302, 303, 307)
         yield c
+
+
+@pytest.fixture
+def make_app_with(paths):
+    """Build a logged-in client whose app loads exactly the given extension entries."""
+    from contextlib import ExitStack
+    stack = ExitStack()
+
+    def make(entries):
+        app = create_app(paths, TOKEN, port=PORT, extension_entries=entries)
+        c = stack.enter_context(TestClient(app, base_url=BASE, headers={"Origin": ORIGIN}))
+        r = c.get(f"/?t={TOKEN}", follow_redirects=False)
+        assert r.status_code in (302, 303, 307)
+        return c
+
+    yield make
+    stack.close()
+
+
+@pytest.fixture
+def anon_for(paths):
+    """Build a client with no session cookie whose app loads exactly the given extension entries."""
+    from contextlib import ExitStack
+    stack = ExitStack()
+
+    def make(entries):
+        app = create_app(paths, TOKEN, port=PORT, extension_entries=entries)
+        return stack.enter_context(TestClient(app, base_url=BASE))
+
+    yield make
+    stack.close()
