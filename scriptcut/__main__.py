@@ -108,6 +108,13 @@ def main(argv=None) -> int:
     from scriptcut.engine.runtime_paths import configure_local_engines
     from scriptcut.server.app import create_app
 
+    try:
+        moved = config.prepare_work_folder()
+    except config.WorkFolderBlocked as exc:
+        print(exc, flush=True)
+        return 1
+    if moved:
+        print(f"Windows protects your Documents folder, so ScriptCut saves your work in {moved}.", flush=True)
     paths = config.paths().ensure()
     sock = bind_free_port(args.port)
     port = sock.getsockname()[1]
@@ -121,8 +128,13 @@ def main(argv=None) -> int:
         if other and not args.no_browser:
             webbrowser.open(other)
         return 0
-    configure_local_engines()
-    app = create_app(paths, token, port=port)
+    try:
+        configure_local_engines()
+        app = create_app(paths, token, port=port)
+    except BaseException:
+        sock.close()
+        release_instance(instance)
+        raise
     print(f"ScriptCut is running. If your browser did not open, go to:\n  {url}\nClose this window to stop ScriptCut.",
           flush=True)
     if not args.no_browser:

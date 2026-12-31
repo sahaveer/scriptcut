@@ -16,7 +16,7 @@ async function request(method, url, body) {
   try {
     res = await fetch(url, init);
   } catch {
-    throw new ApiError(0, "ScriptCut is not running. Start it again with ScriptCut.bat.");
+    throw new ApiError(0, "ScriptCut is not running. Start it again.");
   }
   const type = res.headers.get("content-type") || "";
   const data = type.includes("json") ? await res.json().catch(() => null) : null;

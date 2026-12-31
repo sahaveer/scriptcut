@@ -1,4 +1,4 @@
-"""UI tests in a real browser (Playwright driving the installed Edge or Chrome) at 1440x900 and 390x844.
+"""UI tests in a real browser (Playwright driving the installed Edge or Chrome) at 1440x900 and 375x812.
 
 The app runs as `python -m scriptcut` on a test port with its own empty work folders.
 Screenshots go to docs/screenshots/.
@@ -19,7 +19,7 @@ pw = pytest.importorskip("playwright.sync_api")
 ROOT = Path(__file__).resolve().parents[2]
 SHOTS = ROOT / "docs" / "screenshots"
 DESKTOP = {"width": 1440, "height": 900}
-PHONE = {"width": 390, "height": 844}
+PHONE = {"width": 375, "height": 812}
 LONG = 600_000  # ms: transcription and export on a CPU
 
 
@@ -131,14 +131,50 @@ def test_desktop_video_flow(browser, server):
     page.screenshot(path=str(SHOTS / "desktop-2-first-cut.png"))
     page.wait_for_selector(".transcript-body .w", timeout=LONG)
 
-    # click a word -> it is cut and the time saved changes; Ctrl+Z restores it
+    # a left click plays from the word and never cuts; the same for a pause
     before = time_saved(page)
     word_id = page.locator(".w:not(.is-cut)").nth(3).get_attribute("data-id")
     word = page.locator(f'.w[data-id="{word_id}"]')
+    playing = "() => !document.querySelector('video.media').paused"
     word.click()
+    page.wait_for_function(playing)
+    page.click(".play-btn")
+    page.locator(".pause:not(.is-cut)").first.click()
+    page.wait_for_function(playing)
+    page.click(".play-btn")
+    page.wait_for_timeout(700)
+    assert time_saved(page) == before and "is-cut" not in word.get_attribute("class")
+
+    # right click cuts, and brings back
+    word.click(button="right")
     page.wait_for_selector(f'.w.is-cut[data-id="{word_id}"]', timeout=10_000)
+    word.click(button="right")
+    page.wait_for_function("(b) => document.querySelector('#time-saved').innerText === b", arg=before)
+    pause = page.locator(".pause:not(.is-cut)").first
+    pause = page.locator(f'.pause[data-pause="{pause.get_attribute("data-pause")}"]')
+    for state in (True, False):
+        pause.click(button="right")
+        page.wait_for_function("([i, cut]) => document.querySelector(`.pause[data-pause='${i}']`).classList.contains('is-cut') === cut",
+                               arg=[pause.get_attribute("data-pause"), state])
+
+    # double click edits the text: Escape cancels, Enter saves
+    original = word.inner_text()
+    word.dblclick()
+    page.locator(".word-editor").fill("Nope")
+    page.keyboard.press("Escape")
+    assert word.inner_text() == original and page.locator(".word-editor").count() == 0
+    word.dblclick()
+    page.locator(".word-editor").fill("Edited")
+    page.keyboard.press("Enter")
+    page.wait_for_function("(id) => document.querySelector(`.w[data-id='${id}']`).innerText === 'Edited'", arg=word_id)
+    page.keyboard.press("Control+z")
+    page.wait_for_function("([id, t]) => document.querySelector(`.w[data-id='${id}']`).innerText === t", arg=[word_id, original])
+    assert page.evaluate("document.querySelector('video.media').paused")
+
+    # Ctrl+Z restores a cut word, Ctrl+Y cuts it again
+    word.click(button="right")
+    page.wait_for_selector(f'.w.is-cut[data-id="{word_id}"]')
     page.wait_for_function("(b) => document.querySelector('#time-saved').innerText !== b", arg=before)
-    assert "is-cut" in word.get_attribute("class")
     page.keyboard.press("Control+z")
     page.wait_for_function("(b) => document.querySelector('#time-saved').innerText === b", arg=before)
     assert "is-cut" not in word.get_attribute("class")
@@ -165,6 +201,37 @@ def test_desktop_video_flow(browser, server):
     page.keyboard.press("Enter")
     page.wait_for_function(f"() => document.querySelectorAll('.w.is-cut').length <= {cut_now - 4}")
 
+    # right click inside a selection cuts all of it
+    a.hover()
+    page.mouse.down()
+    b.hover()
+    page.mouse.up()
+    page.wait_for_selector(".selbar:not([hidden])")
+    page.screenshot(path=str(SHOTS / "desktop-3a-selection.png"))
+    b.click(button="right")
+    page.wait_for_function(f"() => document.querySelectorAll('.w.is-cut').length >= {cut_now}")
+
+    # "Kept only" hides what is cut and changes nothing
+    now = time_saved(page)
+    page.get_by_role("radio", name="Kept only").click()
+    assert not page.locator(".w.is-cut").first.is_visible()
+    assert time_saved(page) == now
+    page.get_by_role("radio", name="All words").click()
+    assert page.locator(".w.is-cut").first.is_visible()
+
+    # Restore all asks first; Cut silences cuts the long pauses again
+    page.once("dialog", lambda d: d.dismiss())
+    page.click("#restore-all")
+    assert time_saved(page) == now
+    page.once("dialog", lambda d: d.accept())
+    page.click("#restore-all")
+    page.wait_for_function("() => !document.querySelector('.w.is-cut, .pause.is-cut')")
+    assert page.is_disabled("#restore-all")
+    page.click("#cut-silences")
+    page.wait_for_function("() => document.querySelectorAll('.pause.is-cut').length > 0")
+    assert page.locator(".w.is-cut").count() == 0
+    assert "Words cut 0 /" in page.inner_text("#statusbar")
+
     # suggestions
     toggle = page.locator(".sug-toggle")
     if toggle.is_enabled():
@@ -188,6 +255,7 @@ def test_desktop_video_flow(browser, server):
 
     # Space plays and pauses
     page.locator(".time-saved").click()
+    page.evaluate("document.activeElement.blur()")
     page.keyboard.press("Space")
     page.wait_for_function("() => !document.querySelector('video.media').paused")
     time.sleep(0.6)
@@ -198,7 +266,7 @@ def test_desktop_video_flow(browser, server):
     assert no_horizontal_scroll(page)
 
     # export
-    page.get_by_role("button", name="Continue to export").click()
+    page.click('[data-step="export"]')
     page.wait_for_selector("#export-go")
     page.click("#export-go")
     page.get_by_role("button", name="Open folder").wait_for(timeout=LONG)
@@ -229,7 +297,25 @@ def test_phone_audio_first_flow(browser, server):
     assert small_buttons(page) == [], small_buttons(page)
 
     before = time_saved(page)
-    page.locator(".w:not(.is-cut)").nth(2).tap()
+    # a tap selects; Cut and Restore do the edit
+    ids = [page.locator(".w:not(.is-cut)").nth(i).get_attribute("data-id") for i in (2, 3)]
+    first, second = (page.locator(f'.w[data-id="{i}"]') for i in ids)
+    first.tap()
+    page.wait_for_selector(".selbar:not([hidden])")
+    page.wait_for_timeout(500)
+    second.tap()
+    assert time_saved(page) == before and page.locator(".w.is-sel").count() == 2
+    assert small_buttons(page) == [], small_buttons(page)
+    page.screenshot(path=str(SHOTS / "phone-3a-selection.png"))
+    page.locator(".selbar").get_by_role("button", name="Cut").tap()
+    page.wait_for_function("(b) => document.querySelector('#time-saved').innerText !== b", arg=before)
+    first.tap()
+    page.wait_for_timeout(500)
+    second.tap()
+    page.locator(".selbar").get_by_role("button", name="Restore").tap()
+    page.wait_for_function("(b) => document.querySelector('#time-saved').innerText === b", arg=before)
+    page.locator(".pause:not(.is-cut)").first.tap()
+    page.locator(".selbar").get_by_role("button", name="Cut").tap()
     page.wait_for_function("(b) => document.querySelector('#time-saved').innerText !== b", arg=before)
     page.screenshot(path=str(SHOTS / "phone-3-review.png"), full_page=True)
 

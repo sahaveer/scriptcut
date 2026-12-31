@@ -89,6 +89,8 @@ class SecurityMiddleware:
                          (b"x-frame-options", b"DENY")]
                 if is_api:
                     extra.append((b"cache-control", b"no-store"))
+                elif not any(k.lower() == b"cache-control" for k, _ in message.get("headers") or []):
+                    extra.append((b"cache-control", b"no-cache"))
                 message = {**message, "headers": list(message.get("headers") or []) + extra}
             await send(message)
 

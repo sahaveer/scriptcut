@@ -1,9 +1,9 @@
 // Setup gate, core workflow and optional steps.
-import { loadExtensions, orderedSteps, setExtensionStep, updateExtension, flushAll, releaseStep } from "./extensions.js";
+import { passGate, loadExtensions, orderedSteps, setExtensionStep, updateExtension, flushAll, releaseStep } from "./extensions.js";
 import { createPlayer } from "./player.js";
 import { api } from "./api.js";
-import { h, button, clear, toast } from "./dom.js";
-import { state, subscribe, setProject, setStep, edit, reloadProject } from "./state.js";
+import { h, button, clear, fmtPrecise, toast } from "./dom.js";
+import { state, subscribe, setProject, setStep, edit, reloadProject, saveStatus } from "./state.js";
 import { renderSetup } from "./setup.js";
 import { renderAdd } from "./step_add.js";
 import { renderProgress, runFirstCut } from "./step_progress.js";
@@ -13,6 +13,12 @@ import { renderExport } from "./step_export.js";
 let STEPS = [["add", "Add"], ["progress", "AI first cut"], ["review", "Review"], ["export", "Export"]];
 const main = document.getElementById("app");
 const stepper = document.getElementById("stepper");
+const rail = document.getElementById("rail");
+const stage = document.getElementById("stage");
+const exportSlot = document.getElementById("export-slot");
+const statusbar = document.getElementById("statusbar");
+// How the steps appear in the frame. The first cut runs inside Projects, Export sits in the header.
+const RAIL = { add: ["Projects", "folder"], review: ["Proofread", "text"] };
 let review = null;
 let switching = false;
 const extraSteps = new Map();
@@ -26,7 +32,9 @@ function closeModels() {
   modelPanel.hidden = true;
   clear(modelPanel);
   main.hidden = false;
-  stepper.inert = false;
+  stepper.inert = exportSlot.inert = false;
+  modelButton.removeAttribute("aria-current");
+  paintStepper();
   modelButton.disabled = false;
   modelButton.focus();
 }
@@ -38,7 +46,10 @@ modelButton.addEventListener("click", async () => {
     const status = await api.get("/api/setup/status");
     managingModels = true;
     main.hidden = true;
-    stepper.inert = true;
+    stepper.inert = exportSlot.inert = true;
+    stepper.querySelector("[aria-current]")?.removeAttribute("aria-current");
+    modelButton.setAttribute("aria-current", "page");
+    stage.scrollTop = 0;
     modelPanel.hidden = false;
     renderSetup(modelPanel, status, closeModels, { manage: true });
     modelPanel.querySelector("h1").setAttribute("tabindex", "-1");
@@ -47,21 +58,46 @@ modelButton.addEventListener("click", async () => {
   finally { if (!managingModels) modelButton.disabled = false; }
 });
 
+const canExport = () => !!state.project?.keep_segments?.length;
+
 function paintStepper() {
-  const at = STEPS.findIndex(([k]) => k === state.step);
   clear(stepper);
-  stepper.hidden = state.step === "setup";
-  STEPS.forEach(([key, label], i) => {
-    // Locked while the first cut runs: it moves to Review by itself and can't be cancelled.
-    const reachable = state.step !== "progress" && (key === "add" || (key !== "progress" && state.project));
-    const b = h("button", { type: "button", class: "step", "data-step": key, "aria-label": label,
-      "aria-current": i === at ? "step" : null, disabled: !reachable || i === at },
-      h("span", { class: "step-n", text: String(i + 1) }), h("span", { class: "step-label", text: label }));
-    if (i < at) b.classList.add("is-done");
+  clear(exportSlot);
+  rail.hidden = stepper.hidden = state.step === "setup";
+  if (stepper.hidden) return paintStatus();
+  const shown = state.step === "progress" ? "add" : state.step;
+  for (const [key, label] of STEPS) {
+    if (key === "progress") continue;
+    // Locked while the first cut runs: it opens Proofread by itself and can't be cancelled.
+    const reachable = state.step !== "progress" && (key === "add" || (key === "export" ? canExport() : state.project));
+    const current = key === shown;
+    const [text, ic] = key === "export" ? ["Export", "download"] : RAIL[key] || [label, "panel"];
+    const b = h("button", { type: "button", class: key === "export" ? "btn btn-primary step-export" : "step", "data-step": key,
+      "aria-current": current ? "page" : null, disabled: !reachable || current, icon: ic },
+      h("span", { class: "step-label", text }));
     b.addEventListener("click", () => go(key));
-    stepper.append(h("li", {}, b));
-  });
+    if (key === "export") exportSlot.append(b);
+    else stepper.append(h("li", {}, b));
+  }
+  paintStatus();
 }
+
+function paintStatus() {
+  const p = state.project;
+  statusbar.hidden = !p || state.step === "setup" || state.step === "progress";
+  if (statusbar.hidden) return;
+  const s = p.summary || {};
+  const cut = p.words.filter((w) => w.is_deleted).length;
+  const clips = (p.keep_segments || []).length;
+  statusbar.replaceChildren(
+    h("span", { class: `save-state ${saveStatus.saving ? "is-saving" : ""}`, text: saveStatus.saving ? "Saving" : "Saved" }),
+    h("span", {}, "Orig ", h("b", { text: fmtPrecise(s.raw_duration) }), " → Cut ", h("b", { class: "cut-time", text: fmtPrecise(s.edited_duration, s.raw_duration) })),
+    h("span", {}, "Words cut ", h("b", { text: `${cut} / ${p.words.length}` })),
+    h("span", { class: "clips", text: `${clips} kept ${clips === 1 ? "clip" : "clips"}` }));
+  const exportButton = exportSlot.querySelector("button");
+  if (exportButton) exportButton.disabled = state.step === "export" || !canExport();
+}
+saveStatus.onChange = paintStatus;
 
 async function go(step) {
   if (switching || !STEPS.some(([key]) => key === step)) return;
@@ -80,6 +116,7 @@ async function go(step) {
 
 async function showStep(step) {
   setStep(step);
+  main.dataset.view = step;
   paintStepper();
   if (step === "add") renderAdd(main, { onStart: start, onOpen: openProject });
   else if (step === "review") review = renderReview(main, { onExport: () => go("export") });
@@ -96,6 +133,7 @@ async function showStep(step) {
   }
   main.focus({ preventScroll: true });
   window.scrollTo(0, 0);
+  stage.scrollTop = 0;
 }
 
 async function openProject(id) {
@@ -107,6 +145,7 @@ async function openProject(id) {
 
 async function start(file, aspect) {
   setStep("progress");
+  main.dataset.view = "progress";
   paintStepper();
   const ui = renderProgress(main);
   try {
@@ -121,6 +160,7 @@ subscribe((s, reason) => {
   if (reason === "step") return;
   if (s.project) updateExtension(s.project);
   if (review && s.project) review.update(s.project);
+  paintStatus();
   if (reason === "closed") go("add");
 });
 
@@ -152,6 +192,7 @@ help.querySelector("button").addEventListener("click", hideHelp);
 async function boot() {
   let status;
   try {
+    await passGate(main);
     status = await api.get("/api/setup/status");
   } catch (err) {
     clear(main).append(h("section", { class: "card" }, h("h1", { text: "ScriptCut can't start" }), h("p", { class: "lead", text: err.message })));
@@ -166,7 +207,7 @@ async function boot() {
     main.before(h("p", {class: "extension-notice", role: "alert", text: "Could not check installed extensions."}));
   }
   if (!status.ready) {
-    state.step = "setup";
+    state.step = main.dataset.view = "setup";
     paintStepper();
     renderSetup(main, status, () => { modelButton.hidden = false; state.step = "add"; go("add"); });
     return;

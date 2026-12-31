@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import importlib
 import importlib.metadata
+import json
 import logging
+import os
 import re
 import sys
 from pathlib import Path
@@ -40,6 +42,7 @@ class _Staging:
         self.export_options: List[Dict[str, Any]] = []
         self.caption_renderer: Optional[str] = None
         self.section_handlers: Dict[str, tuple] = {}
+        self.gate: Optional[Dict[str, Any]] = None
 
 
 class Host:
@@ -94,6 +97,54 @@ class Host:
             raise ValueError("a section handler needs a name and two callables")
         self._staging.section_handlers[name] = (on_load, on_save)
 
+    def set_gate(self, module_url: str, is_open: Callable[[], bool]) -> None:
+        """Show a screen before the editor. Until `is_open` returns true, the server answers only this
+        extension's routes under /api/ext/<id>/gate/. The module exports render(main, ctx), which
+        resolves when the gate has opened."""
+        if not callable(is_open):
+            raise ValueError("a gate needs a callable is_open")
+        self._staging.gate = {"extension": self.extension_id, "module_url": self._own_url(module_url),
+                              "is_open": is_open}
+
+
+class RequiredExtensionMissing(SystemExit):
+    """The extension named in SCRIPTCUT_REQUIRED_EXTENSION did not load."""
+
+
+def gate_open(gate: Optional[dict]) -> bool:
+    if gate is None:
+        return True
+    try:
+        return bool(gate["is_open"]())
+    except Exception:
+        log.exception("the gate of %s could not be checked", gate["extension"])
+        return False
+
+
+class GateMiddleware:
+    """Keeps the editor's API closed until the gate opens."""
+
+    def __init__(self, app, *, gate: dict) -> None:
+        self.app = app
+        self.gate = gate
+        self.prefix = f"/api/ext/{gate['extension']}/gate/"
+
+    def _blocked(self, path: str) -> bool:
+        if not path.startswith("/api/") or path in ("/api/health", "/api/extensions"):
+            return False
+        if path.startswith(self.prefix) and ".." not in path:
+            return False
+        return not gate_open(self.gate)
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and self._blocked(scope.get("path", "")):
+            body = json.dumps({"detail": "Sign in to use ScriptCut."}).encode()
+            await send({"type": "http.response.start", "status": 403,
+                        "headers": [(b"content-type", b"application/json"),
+                                    (b"content-length", str(len(body)).encode())]})
+            return await send({"type": "http.response.body", "body": body})
+        return await self.app(scope, receive, send)
+
 
 def _prepend_once(folder: Path) -> None:
     text = str(folder)
@@ -138,6 +189,8 @@ def _check_conflicts(registry: dict, ext_id: str, staging: _Staging) -> None:
             raise ValueError(f"section name already used: {name}")
     if staging.caption_renderer and registry["caption_renderer"]:
         raise ValueError("a caption renderer is already set")
+    if staging.gate and registry["gate"]:
+        raise ValueError("a gate is already set")
 
 
 def _commit(app: FastAPI, registry: dict, ext_id: str, staging: _Staging) -> None:
@@ -150,6 +203,8 @@ def _commit(app: FastAPI, registry: dict, ext_id: str, staging: _Staging) -> Non
     registry["export_options"].extend(staging.export_options)
     if staging.caption_renderer:
         registry["caption_renderer"] = staging.caption_renderer
+    if staging.gate:
+        registry["gate"] = staging.gate
     forward = getattr(app.state.studio, "register_section_handler", None)
     for name, (on_load, on_save) in staging.section_handlers.items():
         registry["section_handlers"][name] = {"extension": ext_id, "on_load": on_load, "on_save": on_save}
@@ -180,7 +235,7 @@ def _load_one(app: FastAPI, registry: dict, entry: Any) -> None:
 def load_extensions(app: FastAPI, entries: Optional[list] = None) -> List[dict]:
     """Load extensions into `app`; returns the notices. Real discovery when `entries` is None."""
     registry: Dict[str, Any] = {"steps": [], "export_options": [], "caption_renderer": None,
-                                "notices": [], "section_handlers": {}, "ids": set()}
+                                "notices": [], "section_handlers": {}, "ids": set(), "gate": None}
     app.state.extensions = registry
     if entries is None:
         _prepend_once(app.state.paths.extensions)
@@ -192,15 +247,23 @@ def load_extensions(app: FastAPI, entries: Optional[list] = None) -> List[dict]:
         except Exception:
             log.exception("extension %s could not start", name)
             _notice(registry, str(name), "error", f"{name} could not start")
+    # A packaged ScriptCut can name an extension it must not run without.
+    required = os.getenv("SCRIPTCUT_REQUIRED_EXTENSION")
+    if required and required not in registry["ids"]:
+        raise RequiredExtensionMissing("ScriptCut could not load its sign-in screen. Check your internet connection and start "
+                         "it again. If this repeats, download ScriptCut again.")
 
     @app.get("/api/extensions", include_in_schema=False)
     def list_extensions():
+        gate = registry["gate"]
         return {
             "api_version": API_VERSION,
             "steps": [dict(s) for s in registry["steps"]],
             "export_options": [{k: o[k] for k in ("key", "label", "default", "extension")}
                                for o in registry["export_options"]],
             "caption_renderer": registry["caption_renderer"],
+            "gate": gate and {"extension": gate["extension"], "module_url": gate["module_url"],
+                              "open": gate_open(gate)},
             "notices": [dict(n) for n in registry["notices"]],
         }
 

@@ -148,3 +148,29 @@ def test_free_port_skips_port_in_use():
 def test_default_port_is_not_8506():
     from scriptcut.__main__ import DEFAULT_PORT
     assert DEFAULT_PORT != 8506
+
+
+def test_each_start_uses_new_script_addresses(anon, client, paths):
+    """A browser may keep an old script for days. New addresses make every start load the current ones."""
+    import re
+    from fastapi.testclient import TestClient
+    from scriptcut.server.app import create_app
+
+    def base(web):
+        [found] = set(re.findall(r'"(/v/[0-9a-f]+/)(?:js/app[.]js|app[.]css)"', web.get("/").text))
+        return found
+
+    first = base(anon)
+    with TestClient(create_app(paths, TOKEN, port=PORT), base_url=BASE) as again:
+        assert base(again) != first
+    for name in ("js/app.js", "js/extensions.js", "app.css"):
+        reply = anon.get(first + name)
+        assert reply.status_code == 200 and reply.headers["cache-control"] == "no-cache"
+        assert reply.content == anon.get("/" + name).content
+    assert anon.get("/js/app.js").headers["cache-control"] == "no-cache"
+
+
+def test_script_addresses_do_not_reach_the_api(anon, client):
+    for path in ("/v/abcdef01/api/projects", "/v/abcdef01/js/../api/projects", "/v/abcdef01/js/%2e%2e/api/projects"):
+        assert client.get(path).status_code == 404
+        assert anon.get(path, headers={"Host": "evil.example"}).status_code == 400

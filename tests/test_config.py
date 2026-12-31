@@ -103,3 +103,62 @@ def test_model_settings(clean_env):
     for contents in ('{', '[]', '{"model": "small", "device": "cuda"}', '{"model": "unknown", "device": "gpu"}'):
         settings.write_text(contents, encoding="utf-8")
         assert config.read_model_settings(models) == (None, "cpu")
+
+
+@pytest.fixture
+def blocked_documents(tmp_path, monkeypatch):
+    """Windows Controlled folder access: unknown apps may read Documents but not write there."""
+    for name in ("projects", "media", "exports", "temp"):
+        monkeypatch.delenv(f"SCRIPTCUT_{name.upper()}_DIR", raising=False)
+    home = tmp_path / "home"
+    (home / "Documents").mkdir(parents=True)
+    monkeypatch.setenv("USERPROFILE", str(home))
+    real = Path.mkdir
+
+    def mkdir(self, *args, **kwargs):
+        if home / "Documents" in self.parents:
+            raise FileNotFoundError(2, "The system cannot find the file specified", str(self))
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", mkdir)
+    return home
+
+
+def test_blocked_documents_moves_the_work_folder_for_good(blocked_documents, monkeypatch):
+    home = blocked_documents
+    assert config.paths().projects == home / "Documents" / "ScriptCut" / "projects"
+    assert config.prepare_work_folder() == home / "ScriptCut"
+    assert config.paths().projects == home / "ScriptCut" / "projects"
+    assert config.paths().exports == home / "ScriptCut" / "exports"
+    assert config.prepare_work_folder() is None
+    monkeypatch.undo()
+    monkeypatch.setenv("USERPROFILE", str(home))
+    for name in ("projects", "media", "exports", "temp"):
+        monkeypatch.delenv(f"SCRIPTCUT_{name.upper()}_DIR", raising=False)
+    config.prepare_work_folder()
+    assert config.paths().projects == home / "ScriptCut" / "projects"
+
+
+def test_existing_projects_are_never_hidden_by_a_move(tmp_path, monkeypatch):
+    for name in ("projects", "media", "exports", "temp"):
+        monkeypatch.delenv(f"SCRIPTCUT_{name.upper()}_DIR", raising=False)
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    projects = tmp_path / "Documents" / "ScriptCut" / "projects"
+    (projects / "my-video").mkdir(parents=True)
+    assert config.prepare_work_folder() is None and list(projects.iterdir()) == [projects / "my-video"]
+
+    def refuse(*_, **__):
+        raise PermissionError(13, "blocked")
+
+    monkeypatch.setattr(Path, "write_bytes", refuse)
+    with pytest.raises(config.WorkFolderBlocked, match="Ransomware protection"):
+        config.prepare_work_folder()
+    assert not (tmp_path / "ScriptCut").exists()
+
+
+def test_chosen_work_folders_are_left_alone(tmp_path, monkeypatch):
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    for name in ("projects", "media", "exports", "temp"):
+        monkeypatch.setenv(f"SCRIPTCUT_{name.upper()}_DIR", str(tmp_path / "mine" / name))
+    assert config.prepare_work_folder() is None
+    assert not (tmp_path / "Documents").exists() and not (tmp_path / "ScriptCut").exists()

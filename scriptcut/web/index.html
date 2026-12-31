@@ -5,33 +5,53 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
   <title>ScriptCut</title>
-  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="/scriptcut-mark.png" type="image/png">
   <link rel="stylesheet" href="/app.css">
   <script type="module" src="/js/app.js"></script>
 </head>
 <body>
   <header class="topbar">
     <a class="brand" href="/" aria-label="ScriptCut home">
-      <svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6h14M5 12h8M5 18h11" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><path d="M16 10l4 4" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>
+      <img class="brand-mark" src="/scriptcut-mark.png" alt="" width="30" height="30">
       <span>ScriptCut</span>
     </a>
-    <nav aria-label="Steps"><ol id="stepper" class="stepper"></ol></nav>
-    <button type="button" id="speech-model-btn" class="btn btn-ghost" hidden>Speech model</button>
-    <button type="button" id="help-btn" class="btn btn-ghost btn-icon" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)">
-      <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></svg>
+    <button type="button" id="help-btn" class="btn btn-ghost btn-icon" aria-label="Shortcuts" title="Shortcuts (?)">
+      <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h0M10 10h0M14 10h0M18 10h0M7 14h10"/></svg>
     </button>
+    <span id="export-slot"></span>
   </header>
-  <main id="app" tabindex="-1"></main>
+  <div class="shell">
+    <nav id="rail" class="rail" aria-label="Editor navigation" hidden>
+      <ol id="stepper" class="stepper" hidden></ol>
+      <button type="button" id="speech-model-btn" class="rail-item" hidden>
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h2M7 8v8M11 5v14M15 9v6M19 11v2"/></svg>
+        <span>Speech model</span>
+      </button>
+    </nav>
+    <div id="stage" class="stage">
+      <main id="app" tabindex="-1"></main>
+    </div>
+  </div>
+  <footer id="statusbar" class="statusbar" aria-label="Project status" hidden></footer>
   <div id="help" class="help" role="dialog" aria-modal="false" aria-labelledby="help-h" hidden>
-    <h2 id="help-h">Keyboard shortcuts</h2>
+    <h2 id="help-h">Shortcuts</h2>
+    <dl class="for-mouse">
+      <dt>Click</dt><dd>Play from a word or pause</dd>
+      <dt>Right-click</dt><dd>Cut it, or bring it back</dd>
+      <dt>Double-click</dt><dd>Edit the word's text</dd>
+      <dt>Drag</dt><dd>Select several words</dd>
+    </dl>
+    <dl class="for-touch">
+      <dt>Tap</dt><dd>Select words, then Cut or Restore</dd>
+      <dt>Double-tap</dt><dd>Edit the word's text</dd>
+    </dl>
     <dl>
       <dt><kbd>Space</kbd></dt><dd>Play or pause</dd>
       <dt><kbd>Backspace</kbd></dt><dd>Cut the selected words</dd>
-      <dt><kbd>Enter</kbd></dt><dd>Bring the selected words back</dd>
+      <dt><kbd>Enter</kbd></dt><dd>Restore the selected words</dd>
       <dt><kbd>Ctrl</kbd> <kbd>Z</kbd></dt><dd>Undo</dd>
       <dt><kbd>Ctrl</kbd> <kbd>Y</kbd></dt><dd>Redo</dd>
     </dl>
-    <p class="muted">Click a word to cut it. Drag across words to select several. Right-click a word to fix its spelling.</p>
     <button type="button" class="btn btn-secondary">Close</button>
   </div>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>

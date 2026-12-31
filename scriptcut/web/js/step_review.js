@@ -1,4 +1,4 @@
-// Step 3: review. Transcript on the left, the edited preview on the right.
+// Proofread: the transcript on the left, the edited preview on the right.
 import { api, uploadFile, waitForJob } from "./api.js";
 import { h, button, clear, fmtPrecise, toast } from "./dom.js";
 import { state, edit, reloadProject } from "./state.js";
@@ -7,6 +7,9 @@ import { createPlayer } from "./player.js";
 
 const PACING = [["tight", "Tight"], ["natural", "Natural"], ["relaxed", "Relaxed"]];
 const PRESETS = [["bold_pop", "Bold Pop"], ["clean", "Clean"], ["neon", "Neon"], ["bilingual", "Bilingual"]];
+
+const LONG_PAUSE = 0.75;  // seconds: "Cut silences" keeps normal gaps
+let keptOnly = false;      // a display choice, kept while the app is open
 
 export function renderReview(root, { onExport }) {
   clear(root);
@@ -21,9 +24,31 @@ export function renderReview(root, { onExport }) {
     });
     pacing.append(b);
   }
-  const top = h("div", { class: "review-top" }, sugToggle,
-    h("div", { class: "pacing" }, h("span", { class: "muted", id: "pacing-l", text: "Pacing" }), pacing));
   pacing.setAttribute("aria-labelledby", "pacing-l");
+
+  const view = h("div", { class: "segmented", role: "radiogroup", "aria-label": "Words shown" });
+  for (const [key, label] of [[false, "All words"], [true, "Kept only"]]) {
+    view.append(h("button", { type: "button", role: "radio", class: "seg", "data-kept": String(key), text: label,
+      onclick: () => { keptOnly = key; paintView(); } }));
+  }
+  function paintView() {
+    view.querySelectorAll(".seg").forEach((b) => b.setAttribute("aria-checked", String(b.dataset.kept === String(keptOnly))));
+    transcript.setKeptOnly(keptOnly);
+  }
+
+  const silences = button("Cut silences", { icon: "scissors", title: "Cut pauses longer than 0.7 s. Normal gaps stay.", id: "cut-silences" });
+  const restoreAll = button("Restore all", { icon: "restore", title: "Bring back every word and pause", id: "restore-all" });
+  silences.addEventListener("click", async () => {
+    const cuts = (p) => p.pauses.filter((x) => x.is_deleted).length;
+    const before = cuts(state.project);
+    const p = await edit("/api/edit/cut_pauses", { min_sec: LONG_PAUSE });
+    if (!p) return;
+    const n = cuts(p) - before;
+    toast(n > 0 ? `Cut ${n} ${n === 1 ? "silence" : "silences"}` : "No long silences left to cut");
+  });
+  restoreAll.addEventListener("click", () => {
+    if (confirm("Bring back every word, pause and repeated take?")) edit("/api/edit/restore_all").then((p) => p && toast("Everything is back"));
+  });
 
   const transcriptPane = h("div", { class: "transcript-pane", "aria-label": "Transcript" });
   const playerBox = h("div", { class: "player" });
@@ -40,19 +65,28 @@ export function renderReview(root, { onExport }) {
     tiles.append(t);
   }
   const attach = h("div", { class: "notice", hidden: true });
-  const next = button("Continue to export", { kind: "primary", cls: "btn-wide", onclick: () => onExport() });
-  const side = h("aside", { class: "preview-pane" },
-    playerBox,
-    h("div", { class: "edit-row" }, undoBtn, redoBtn, saved),
+  const next = button("Continue to export", { kind: "primary", cls: "phone-export", onclick: () => onExport() });
+  const side = h("aside", { class: "preview-pane", "aria-label": "Preview" },
+    h("h2", { text: "Preview" }), playerBox,
     h("div", { class: "captions-row" }, capSwitch, tiles),
     attach, next);
-  root.append(h("section", { class: "review" }, top, sugPanel, h("div", { class: "review-grid" }, transcriptPane, side)));
+  root.append(h("section", { class: "review" },
+    h("div", { class: "edit-pane" },
+      h("div", { class: "toolbar" }, h("h1", { class: "toolbar-title", text: "Proofreading" }), view, sugToggle, silences),
+      h("div", { class: "toolbar" },
+        h("div", { class: "pacing" }, h("span", { class: "muted", id: "pacing-l", text: "Pacing" }), pacing),
+        undoBtn, redoBtn, restoreAll, saved),
+      sugPanel, transcriptPane),
+    side));
+  transcriptPane.append(h("p", { class: "word-hint for-mouse", text: "Click a word to play from it. Right-click cuts or restores. Double-click edits the text." }),
+    h("p", { class: "word-hint for-touch", text: "Tap words to select them, then Cut or Restore. Double-tap to edit the text." }));
 
   const transcript = createTranscript(transcriptPane, {
     onCut: (ids, cut) => edit("/api/edit/cut", { word_ids: ids, cut }),
     onPause: (index, cut) => edit("/api/edit/pause", { pause_index: index, cut }),
     onSeek: (t, play) => player.seekRaw(t, play),
     onFixWord: (id, text) => edit("/api/edit/word_text", { word_id: id, text }),
+    onEditStart: () => player.pause(),
   });
   const player = createPlayer(playerBox, { onTime: (t) => transcript.setTime(t) });
 
@@ -132,8 +166,10 @@ export function renderReview(root, { onExport }) {
     undoBtn.disabled = !p.can_undo;
     redoBtn.disabled = !p.can_redo;
     const s = p.summary || {};
-    saved.replaceChildren(h("span", { class: "muted", text: "Cut " }),
-      h("strong", { text: `${fmtPrecise(s.raw_duration)} → ${fmtPrecise(s.edited_duration, s.raw_duration)}` }));
+    saved.replaceChildren(h("span", { class: "orig" }, h("span", { class: "muted", text: "Orig " }), `${fmtPrecise(s.raw_duration)} → `),
+      h("strong", { text: `Cut ${fmtPrecise(s.edited_duration, s.raw_duration)}` }));
+    restoreAll.disabled = !p.words.some((w) => w.is_deleted) && !p.pauses.some((x) => x.is_deleted);
+    silences.disabled = !p.pauses.some((x) => !x.is_deleted && x.end - x.start >= LONG_PAUSE);
     pacing.querySelectorAll(".seg").forEach((b) => b.setAttribute("aria-checked", String(b.dataset.pacing === p.pacing)));
     capSwitch.setAttribute("aria-checked", String(p.captions.enabled));
     tiles.hidden = !p.captions.enabled;
@@ -141,6 +177,7 @@ export function renderReview(root, { onExport }) {
     next.disabled = !(p.keep_segments || []).length;
   }
 
+  paintView();
   update(state.project);
   return {
     update,

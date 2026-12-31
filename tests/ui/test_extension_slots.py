@@ -83,7 +83,8 @@ def launch(tmp_path, monkeypatch):
                 time.sleep(0.1)
         page.locator(".recent-open").first.click()
         page.locator("#captions-switch").wait_for()
-        return page.locator(".step-label").all_text_contents()
+        assert page.locator("#export-slot [data-step=export]").is_enabled()
+        return page.locator("#stepper .step-label").all_text_contents()
 
     yield start
     for proc in processes:
@@ -93,13 +94,13 @@ def launch(tmp_path, monkeypatch):
 
 def test_core_steps(browser, launch):
     page = browser.new_page()
-    assert launch(page, False) == ["Add", "AI first cut", "Review", "Export"]
+    assert launch(page, False) == ["Projects", "Proofread"]
     page.close()
 
 
 def test_extension_slots(browser, launch):
     page = browser.new_page()
-    assert launch(page, True) == ["Add", "AI first cut", "Review", "Demo", "Export"]
+    assert launch(page, True) == ["Projects", "Proofread", "Demo"]
     assert page.evaluate("window.__rendererAttached && window.__time === 0")
     page.locator('[data-step="demo"]').click()
     page.get_by_text("Demo page").wait_for()
@@ -116,3 +117,38 @@ def test_extension_slots(browser, launch):
     assert request.value.post_data_json["options"] == {"demo_opt": False}
     page.close()
 
+
+
+def test_gate_comes_before_the_editor(browser, launch, tmp_path):
+    folder = tmp_path / "extensions"
+    demo_extension(folder)
+    init = folder / "demo/__init__.py"
+    init.write_text(init.read_text().replace('host.add_router(APIRouter(prefix="/api/ext/demo"))', """
+    opened = []
+    router = APIRouter(prefix="/api/ext/demo/gate")
+
+    @router.post("/open")
+    def open_gate():
+        opened.append(True)
+        return {}
+
+    host.add_router(router)
+    host.set_gate("/ext/demo/gate.js", lambda: bool(opened))
+""".strip()))
+    (folder / "demo/web/gate.js").write_text("""
+export function render(main, { api, button }) {
+  window.__stepsLoaded = document.querySelectorAll(".step").length;
+  return new Promise(done => main.replaceChildren(button("Let me in", {onclick: async () => {
+    await api.post("/api/ext/demo/gate/open");
+    done();
+  }})));
+}
+""")
+    page = browser.new_page()
+    page.add_init_script("""new MutationObserver(() => {
+      const b = [...document.querySelectorAll("#app button")].find(b => b.textContent === "Let me in");
+      if (b && !window.__gate) { window.__gate = true; b.click(); }
+    }).observe(document, {subtree: true, childList: true})""")
+    assert launch(page, False) == ["Projects", "Proofread", "Demo"]
+    assert page.evaluate("window.__gate && window.__stepsLoaded === 0")
+    page.close()

@@ -28,6 +28,15 @@ export async function reloadProject() {
 }
 
 let queue = Promise.resolve();
+let waiting = 0;
+// The status bar shows "Saving" while an edit is on its way. Extensions only see project changes.
+export const saveStatus = { saving: false, onChange: null };
+function countSave(step) {
+  waiting += step;
+  if (saveStatus.saving === waiting > 0) return;
+  saveStatus.saving = waiting > 0;
+  saveStatus.onChange?.();
+}
 export function editsSettled() { return queue; }
 
 // POST an edit with the current revision. A stale revision reloads the project and says so.
@@ -48,6 +57,7 @@ export function edit(url, body = {}) {
       return null;
     }
   };
-  queue = queue.then(run, run);
+  countSave(1);
+  queue = queue.then(run, run).finally(() => countSave(-1));
   return queue;
 }

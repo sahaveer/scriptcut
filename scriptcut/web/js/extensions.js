@@ -4,7 +4,11 @@
 // attach(frame, player) returning {update(project), time(editedSeconds), flush?(), destroy()}.
 // Navigation waits for edits, leave and renderer flush before removing players.
 import { api } from "./api.js";
+import { h, button, clear } from "./dom.js";
 import { editsSettled } from "./state.js";
+
+// Extension files load under the same versioned address as this file.
+const own = url => new URL("../" + url.slice(1), import.meta.url).href;
 
 let registry;
 let renderer;
@@ -16,7 +20,7 @@ async function discover() {
   const loaded = [];
   for (const step of steps) {
     try {
-      const module = await import(step.module_url);
+      const module = await import(own(step.module_url));
       if (typeof module.render !== "function") throw new Error();
       loaded.push({...step, render: module.render});
     } catch {
@@ -25,7 +29,7 @@ async function discover() {
   }
   if (caption_renderer) {
     try {
-      const module = await import(caption_renderer);
+      const module = await import(own(caption_renderer));
       if (typeof module.attach !== "function") throw new Error();
       renderer = module;
     } catch {
@@ -33,6 +37,20 @@ async function discover() {
     }
   }
   return {steps: loaded, exportOptions: export_options, renderer, notices};
+}
+
+// Runs before anything else. A gate module exports render(main, ctx), which resolves once it has opened.
+export async function passGate(main) {
+  const { gate } = await api.get("/api/extensions");
+  if (!gate || gate.open) return;
+  let module;
+  try {
+    module = await import(own(gate.module_url));
+  } catch {
+    throw new Error("The sign-in screen could not load. Close ScriptCut and start it again.");
+  }
+  await module.render(main, { api, h, button });
+  clear(main);
 }
 
 export function loadExtensions() {

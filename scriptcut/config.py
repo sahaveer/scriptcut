@@ -1,7 +1,8 @@
 r"""Every path ScriptCut uses comes from here.
 
 Defaults (Windows):
-  Documents\ScriptCut\{projects,media,exports,temp}   - the user's own work
+  Documents\ScriptCut\{projects,media,exports,temp}   - the user's own work. When Windows does not let
+                                                        ScriptCut write there: %USERPROFILE%\ScriptCut\...
   %LOCALAPPDATA%\ScriptCut\{tools,models,runtime,extensions}    - downloaded tools, models and add-ons
 
 Each folder can be overridden with SCRIPTCUT_<NAME>_DIR (e.g. SCRIPTCUT_PROJECTS_DIR).
@@ -12,6 +13,7 @@ import json
 import os
 import shutil
 import stat
+import sys
 import tempfile
 from dataclasses import dataclass, fields
 from pathlib import Path
@@ -89,8 +91,56 @@ def _local_appdata() -> Path:
     return Path(value) if value else _home() / "AppData" / "Local"
 
 
+WORK_FOLDERS = ("projects", "media", "exports", "temp")
+
+
+class WorkFolderBlocked(RuntimeError):
+    """Windows stops ScriptCut from writing to the folder that holds the user's projects."""
+
+
+def _moved_work_folder() -> Path:
+    return _home() / "ScriptCut"
+
+
+def _work_folder() -> Path:
+    moved = _moved_work_folder()
+    return moved if (moved / "projects").is_dir() else _documents() / "ScriptCut"
+
+
+def prepare_work_folder() -> Optional[Path]:
+    """Check that the work folder can be written. Returns the new folder when it had to move.
+
+    Windows Security can protect Documents from apps it does not know (Controlled folder access)."""
+    if all(os.environ.get(f"SCRIPTCUT_{name.upper()}_DIR") for name in WORK_FOLDERS):
+        return None
+    folder = _work_folder()
+    projects = folder / "projects"
+    try:
+        projects.mkdir(parents=True, exist_ok=True)
+        # Not tempfile: on Windows it repeats a refused write thousands of times.
+        probe = projects / ".scriptcut-write-test"
+        probe.write_bytes(b"")
+        probe.unlink()
+        return None
+    except OSError as exc:
+        moved = _moved_work_folder()
+        if folder == moved:
+            raise
+        try:
+            has_projects = any(projects.iterdir())
+        except OSError:
+            has_projects = False
+        if has_projects:
+            raise WorkFolderBlocked(
+                f"Windows does not let ScriptCut save to {folder}, where your projects are. In Windows Security, open "
+                "Virus & threat protection > Ransomware protection > Allow an app through Controlled folder access, "
+                f"and add {sys.executable}. Then start ScriptCut again.") from exc
+        (moved / "projects").mkdir(parents=True, exist_ok=True)
+        return moved
+
+
 def paths() -> Paths:
-    docs = _documents() / "ScriptCut"
+    docs = _work_folder()
     local = _local_appdata() / "ScriptCut"
     defaults = {
         "projects": docs / "projects",

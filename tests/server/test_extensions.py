@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def test_no_extensions_keeps_routes_and_empty_registry(client):
     r = client.get("/api/extensions").json()
-    assert r == {"api_version": 1, "steps": [], "export_options": [], "caption_renderer": None, "notices": []}
+    assert r == {"api_version": 1, "steps": [], "export_options": [], "caption_renderer": None, "gate": None, "notices": []}
 
 
 def test_dummy_extension_adds_router_step_option_renderer(make_app_with):

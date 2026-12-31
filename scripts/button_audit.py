@@ -58,7 +58,7 @@ def run(p, size, viewport, phone):
     errors = []
     page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
     page.on("pageerror", lambda e: errors.append(str(e)))
-    page.on("dialog", lambda d: d.accept("Editting") if d.type == "prompt" else d.accept())
+    page.on("dialog", lambda d: d.accept())
     page.goto(url)
     page.wait_for_selector(".dropzone", timeout=30000)
     S = "1 Add"
@@ -72,8 +72,8 @@ def run(p, size, viewport, phone):
     check(size, S, "Keyboard shortcuts (?) button", help_btn)
 
     def stepper_start():
-        dis = page.eval_on_selector_all("#stepper button", "bs => bs.map(b => b.dataset.step + ':' + (b.disabled ? 'off' : 'on'))")
-        assert dis == ["add:off", "progress:off", "review:off", "export:off"], dis
+        dis = page.eval_on_selector_all("button[data-step]", "bs => bs.map(b => b.dataset.step + ':' + (b.disabled ? 'off' : 'on'))")
+        assert dis == ["export:off", "add:off", "review:off"], dis
         return ", ".join(dis) + " (no project yet)"
     check(size, S, "Stepper", stepper_start)
     check(size, S, "Layout", lambda: no_overflow(page))
@@ -119,7 +119,7 @@ def run(p, size, viewport, phone):
     def start():
         page.get_by_role("button", name="Start AI first cut").click()
         page.wait_for_selector(".progress-card", timeout=10000)
-        dis = page.eval_on_selector_all("#stepper button", "bs => bs.filter(b => !b.disabled).length")
+        dis = page.eval_on_selector_all("button[data-step]", "bs => bs.filter(b => !b.disabled).length")
         assert dis == 0, f"{dis} stepper buttons enabled during the first cut"
         page.wait_for_selector(".transcript-body .w", timeout=600000)
         return f"progress shown, stepper locked, then review with {page.locator('.w').count()} words"
@@ -132,9 +132,9 @@ def run(p, size, viewport, phone):
     check(size, S, "Layout", lambda: no_overflow(page))
 
     def stepper_review():
-        page.wait_for_function("() => !document.querySelector('#stepper button[data-step=export]').disabled", timeout=5000)
-        st = page.eval_on_selector_all("#stepper button", "bs => bs.map(b => b.dataset.step + ':' + (b.disabled ? 'off' : 'on'))")
-        assert st == ["add:on", "progress:off", "review:off", "export:on"], st
+        page.wait_for_function("() => !document.querySelector('button[data-step=export]').disabled", timeout=5000)
+        st = page.eval_on_selector_all("button[data-step]", "bs => bs.map(b => b.dataset.step + ':' + (b.disabled ? 'off' : 'on'))")
+        assert st == ["export:on", "add:on", "review:off"], st
         return ", ".join(st)
     check(size, S, "Stepper", stepper_review)
 
@@ -146,7 +146,7 @@ def run(p, size, viewport, phone):
     check(size, S, "Attach video (keyboard)", attach_key)
 
     def export_audio():
-        page.click("#stepper button[data-step=export]")
+        page.click("button[data-step=export]")
         page.wait_for_selector("text=Attach the video first")
         page.get_by_role("button", name="Back to review").click()
         page.wait_for_selector(".transcript-body .w")
@@ -221,12 +221,21 @@ def run(p, size, viewport, phone):
         w = page.locator(".w:not(.is-cut)").nth(2)
         wid = w.get_attribute("data-id") or w.get_attribute("data-word")
         before = edited(page)
-        w.tap() if phone else w.click()
+        if phone:
+            w.tap()
+            page.locator(".selbar").get_by_role("button", name="Cut").tap()
+        else:
+            w.click()
+            page.wait_for_function("() => !document.querySelector('.player video').paused", timeout=10000)
+            page.locator(".play-btn").click()
+            page.wait_for_timeout(500)
+            assert edited(page) == before, "a left click cut the word"
+            w.click(button="right")
         page.wait_for_function("(b) => document.getElementById('time-saved').innerText !== b", arg=before)
         after = edited(page)
         page.get_by_role("button", name="Undo").click()
         page.wait_for_function("(b) => document.getElementById('time-saved').innerText === b", arg=before)
-        return f"{'tap' if phone else 'click'} cuts ({before} -> {after}); Undo restores"
+        return f"{'tap selects, Cut cuts' if phone else 'click plays, right-click cuts'} ({before} -> {after}); Undo restores"
     check(size, S, "Word click", word_click)
 
     def redo():
@@ -288,11 +297,11 @@ def run(p, size, viewport, phone):
     def sel_bring_back():
         dragsel(PAGE["sel"])
         before = edited(page)
-        page.locator(".selbar").get_by_role("button", name="Bring back").click()
+        page.locator(".selbar").get_by_role("button", name="Restore").click()
         page.wait_for_function("(b) => document.getElementById('time-saved').innerText !== b", arg=before)
-        return f"selecting cut words offers Bring back: {before} -> {edited(page)}"
+        return f"selecting cut words offers Restore: {before} -> {edited(page)}"
     if not phone:
-        check(size, S, "Selection bar: Bring back", sel_bring_back)
+        check(size, S, "Selection bar: Restore", sel_bring_back)
 
     def sel_keys():
         before = edited(page)
@@ -327,38 +336,56 @@ def run(p, size, viewport, phone):
         page.mouse.move(nb["x"] + 4, nb["y"] + nb["height"] / 2, steps=4)
         page.mouse.move(box["x"] + 4, box["y"] + box["height"] / 2, steps=4); page.mouse.up()
         page.wait_for_selector(".selbar:not([hidden])", timeout=5000)
-        fix = page.locator(".selbar").get_by_role("button", name="Fix word")
-        if not fix.count():
-            raise AssertionError("no Fix word button for a 1-word selection: " + page.inner_text(".selbar"))
-        fix.click()
+        page.locator(".selbar").get_by_role("button", name="Edit text").click()
+        page.locator(".word-editor").fill("Editting")
+        page.keyboard.press("Enter")
         page.wait_for_function("() => [...document.querySelectorAll('.w')].some(e => e.innerText.includes('Editting'))", timeout=10000)
         page.get_by_role("button", name="Undo").click()
         page.wait_for_function("() => ![...document.querySelectorAll('.w')].some(e => e.innerText.includes('Editting'))")
-        return "prompt, word text changes; Undo restores"
+        return "edits in place; Undo restores"
     if not phone:
-        check(size, S, "Selection bar: Fix word", fix_word_bar)
+        check(size, S, "Selection bar: Edit text", fix_word_bar)
     else:
-        rec(size, S, "Multi-select, selection bar, right-click menu", True, "not on touch by design (tap cuts one word); long-press menu not testable headless")
+        rec(size, S, "Drag select, right-click, double-click", True, "mouse only; on touch, taps select and the bar cuts or restores")
 
-    def ctx_menu():
+    def dbl_click():
         w = page.locator(".w:not(.is-cut)").nth(5)
-        w.click(button="right")
-        page.wait_for_selector("[role=menu]:not([hidden]), .menu:not([hidden])", timeout=5000)
-        items = page.eval_on_selector_all("[role=menuitem]", "bs => bs.filter(b => b.offsetParent).map(b => b.innerText)")
-        page.get_by_role("menuitem", name="Play from here").click()
-        page.wait_for_function("() => { const v = document.querySelector('.player video'); return v && !v.paused; }", timeout=10000)
-        page.locator(".play-btn").click()
-        w.click(button="right")
-        page.get_by_role("menuitem", name="Fix word").click()
+        text = w.inner_text()
+        w.dblclick()
+        page.locator(".word-editor").fill("Editting")
+        page.keyboard.press("Escape")
+        assert w.inner_text() == text, "Escape kept the change"
+        w.dblclick()
+        page.locator(".word-editor").fill("Editting")
+        page.keyboard.press("Enter")
         page.wait_for_function("() => [...document.querySelectorAll('.w')].some(e => e.innerText.includes('Editting'))", timeout=10000)
         page.keyboard.press("Control+z")
         page.wait_for_function("() => ![...document.querySelectorAll('.w')].some(e => e.innerText.includes('Editting'))")
-        w.click(button="right")
-        page.mouse.click(5, 5)
-        assert not page.locator("[role=menuitem]").first.is_visible(), "menu stays open after outside click"
-        return "menu: " + ", ".join(items) + "; both work; outside click closes"
+        return "Escape cancels, Enter saves, Ctrl+Z restores"
     if not phone:
-        check(size, S, "Right-click menu", ctx_menu)
+        check(size, S, "Double-click edits a word", dbl_click)
+
+    def kept_only():
+        now = edited(page)
+        page.get_by_role("radio", name="Kept only").click()
+        assert not page.locator(".is-cut").count() or not page.locator(".is-cut").first.is_visible()
+        page.get_by_role("radio", name="All words").click()
+        assert edited(page) == now
+        return "hides cut words and pauses, changes no edit"
+    check(size, S, "All words / Kept only", kept_only)
+
+    def restore_and_silences():
+        before = edited(page)
+        page.click("#restore-all")
+        page.wait_for_function("() => !document.querySelector('.w.is-cut, .pause.is-cut')")
+        page.click("#cut-silences")
+        page.wait_for_function("() => document.querySelector('.pause.is-cut')")
+        for _ in range(2):
+            page.get_by_role("button", name="Undo").click()
+            page.wait_for_timeout(600)
+        assert edited(page) == before
+        return "both work; two Undos return to the earlier edit"
+    check(size, S, "Restore all + Cut silences", restore_and_silences)
 
     def pause_chip():
         chips = page.locator("button.pause")
@@ -366,11 +393,15 @@ def run(p, size, viewport, phone):
             return "no pause chips"
         c = chips.first
         before = c.get_attribute("class")
-        c.click()
-        page.wait_for_function("(b) => document.querySelector('button.pause').getAttribute('class') !== b", arg=before)
-        page.keyboard.press("Control+z")
-        page.wait_for_function("(b) => document.querySelector('button.pause').getAttribute('class') === b", arg=before)
-        return f"{chips.count()} chips; click toggles, Ctrl+Z restores"
+        if phone:
+            c.tap()
+            page.locator(".selbar").get_by_role("button", name=re.compile("^(Cut|Restore)$")).tap()
+        else:
+            c.click(button="right")
+        page.wait_for_function("(b) => document.querySelector('button.pause').classList.contains('is-cut') !== b.includes('is-cut')", arg=before)
+        page.get_by_role("button", name="Undo").click()
+        page.wait_for_function("(b) => document.querySelector('button.pause').classList.contains('is-cut') === b.includes('is-cut')", arg=before)
+        return f"{chips.count()} chips; {'tap then Cut' if phone else 'right-click'} toggles, Undo restores"
     check(size, S, "Pause chip", pause_chip)
 
     def play_space():
@@ -427,16 +458,21 @@ def run(p, size, viewport, phone):
 
     def cut_for_export():
         before = edited(page)
-        page.locator(".w:not(.is-cut)").nth(3).click()
+        w = page.locator(".w:not(.is-cut)").nth(3)
+        if phone:
+            w.tap()
+            page.locator(".selbar").get_by_role("button", name="Cut").tap()
+        else:
+            w.click(button="right")
         page.wait_for_function("(b) => document.getElementById('time-saved').innerText !== b", arg=before)
         return edited(page)
     check(size, S, "(set-up) cut one word before export", cut_for_export)
 
     def to_export():
-        page.get_by_role("button", name="Continue to export").click()
+        page.get_by_role("button", name="Continue to export").click() if phone else page.click("button[data-step=export]")
         page.wait_for_selector("#export-go")
         return "opens Export"
-    check(size, S, "Continue to export", to_export)
+    check(size, S, "Go to export", to_export)
 
     S = "4 Export"
     check(size, S, "Layout", lambda: no_overflow(page))
@@ -487,16 +523,16 @@ def run(p, size, viewport, phone):
     check(size, S, "Export again", export_again)
 
     def stepper_back():
-        page.click("#stepper button[data-step=review]")
+        page.click("button[data-step=review]")
         page.wait_for_selector(".transcript-body .w")
-        page.click("#stepper button[data-step=export]")
+        page.click("button[data-step=export]")
         page.wait_for_selector("#export-go")
         return "Review and Export steps switch both ways"
     check(size, S, "Stepper (Review <-> Export)", stepper_back)
 
     S = "1 Add (return)"
     def recent():
-        page.click("#stepper button[data-step=add]")
+        page.click("button[data-step=add]")
         page.wait_for_selector(".recent-open", timeout=10000)
         n = page.locator(".recent-open").count()
         page.locator(".recent-open").first.click()
@@ -511,7 +547,7 @@ def run(p, size, viewport, phone):
     check(size, S, "ScriptCut logo link", brand)
 
     def delete():
-        page.click("#stepper button[data-step=add]")
+        page.click("button[data-step=add]")
         page.wait_for_selector(".recent-open")
         n = page.locator(".recent-item").count()
         page.locator(".recent-item").first.get_by_role("button", name=re.compile("^Delete")).click()

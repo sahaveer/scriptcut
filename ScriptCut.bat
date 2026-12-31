@@ -14,6 +14,7 @@ if errorlevel 1 (
 )
 
 rem The embeddable Python ignores the current folder and PYTHONPATH, so add the app folder explicitly.
-"%SC_RUNTIME%\python.exe" -c "import sys, runpy; sys.path.insert(0, sys.argv.pop(1)); runpy.run_module('scriptcut', run_name='__main__', alter_sys=True)" "%SC_ROOT%" %*
+rem -s keeps packages of other Python installs on this PC out.
+"%SC_RUNTIME%\python.exe" -s -c "import sys, runpy; sys.path.insert(0, sys.argv.pop(1)); runpy.run_module('scriptcut', run_name='__main__', alter_sys=True)" "%SC_ROOT%" %*
 if errorlevel 1 pause
 exit /b %errorlevel%

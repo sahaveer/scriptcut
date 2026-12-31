@@ -65,7 +65,7 @@ function Get-Pinned([string]$url, [string]$name, [string]$sha256, [string]$md5) 
 }
 
 function Get-RequirementsStamp {
-    "python=$PythonVersion`nrequirements=$(Get-Sha256 $Requirements)"
+    "python=$PythonVersion`nisolated=1`nrequirements=$(Get-Sha256 $Requirements)"
 }
 
 function Test-Ready {
@@ -74,7 +74,8 @@ function Test-Ready {
 }
 
 function Invoke-Python([string]$exe, [string[]]$arguments) {
-    & $exe @arguments
+    # -s: without it, pip counts packages of other Python installs on this PC as already installed.
+    & $exe -s @arguments
     if ($LASTEXITCODE -ne 0) { throw "Python step failed: $($arguments -join ' ')" }
 }
 
@@ -88,7 +89,7 @@ function Test-NativeRuntime([string]$exe) {
     # PowerShell 5.1 turns redirected native stderr into errors under 'Stop'; relax it for this probe.
     $ErrorActionPreference = 'Continue'
     # Every compiled package the app loads; any of them can need the Visual C++ runtime.
-    & $exe -c 'import ctranslate2, av, onnxruntime, numpy, faster_whisper' 2>&1 | Out-Null
+    & $exe -s -c 'import ctranslate2, av, onnxruntime, numpy, faster_whisper' 2>&1 | Out-Null
     return ($LASTEXITCODE -eq 0)
 }
 

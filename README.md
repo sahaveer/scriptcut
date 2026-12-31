@@ -7,22 +7,26 @@ Windows 10/11 (64-bit) only for now.
 
 ## Install
 
-1. Download this repository as a ZIP (Code > Download ZIP) and extract it anywhere, for example to your Desktop.
-2. Double-click `ScriptCut.bat`.
+1. Download `ScriptCut_Setup.exe` from the newest ScriptCut for Windows entry on the [Releases page](https://github.com/sahaveer/scriptcut/releases) and open it.
+2. Open ScriptCut from the Start menu or the Desktop shortcut.
 
-The first start downloads a private copy of Python 3.12 and the app's packages into
-`%LOCALAPPDATA%\ScriptCut\runtime` (a few hundred MB, a few minutes). Every download is checked
-against a pinned SHA-256. If Windows asks to install the Microsoft Visual C++ runtime, allow it;
+Setup installs ScriptCut with its own private Python for your Windows account and downloads the app's
+packages (a few hundred MB, a few minutes). If Windows asks to install the Microsoft Visual C++ runtime, allow it;
 the speech engine needs it. Later starts take a few seconds and download nothing.
 
 Apart from that Microsoft runtime, nothing is installed system-wide and nothing is added to PATH.
-To remove ScriptCut, delete the extracted folder and `%LOCALAPPDATA%\ScriptCut`. Your projects
-and exports stay in `Documents\ScriptCut` until you delete them. The Visual C++ runtime is shared
+To remove ScriptCut, uninstall it from Windows Settings > Apps. Speech models and Premium stay in
+`%LOCALAPPDATA%\ScriptCut`; delete that folder to free the space. Your projects
+and exports stay in `Documents\ScriptCut` until you delete them. If Windows protects Documents from new apps
+(Controlled folder access), ScriptCut uses a `ScriptCut` folder in your user folder instead. The Visual C++ runtime is shared
 with other apps; remove it from Windows Settings > Apps only if nothing else needs it.
 
 ## First run
 
-Your browser opens on the setup screen. To get started, install FFmpeg and one speech model of your choice.
+Your browser opens on the sign-in screen. Enter your email address and the six-digit code it sends you.
+You do this once per PC. After that ScriptCut works offline.
+
+Next is the setup screen. To get started, install FFmpeg and one speech model of your choice.
 
 | Tool | Size | Why |
 | --- | --- | --- |
@@ -41,8 +45,15 @@ GPU. You can install several models and choose which one ScriptCut uses. Downloa
 against pinned hashes and resume if the connection drops. Allow the model's download size plus
 about 1 GB of free space. If FFmpeg is already installed on your PC, ScriptCut uses it.
 
-Then the four steps: **Add** a recording, wait for the **AI first cut**, **Review** the transcript
-(click words to cut them), and **Export** an MP4 and an SRT caption file.
+Then add a recording in **Projects** and wait for the AI first cut. **Proofread** opens with the transcript:
+
+- Click a word to play from it. A click never cuts.
+- Right-click a word or pause to cut it, or to bring it back.
+- Double-click a word to correct its text.
+- Drag to select several words. Backspace cuts them, Enter restores them.
+- On a touch screen, tap words to select them, then choose Cut or Restore.
+
+**Export** saves an MP4 and an SRT caption file.
 
 Keep the black ScriptCut window open while you work. Closing it stops the app.
 
@@ -50,7 +61,13 @@ Keep the black ScriptCut window open while you work. Closing it stops the app.
 
 Everything runs on your PC. Your recordings, transcripts and exports never leave it. ScriptCut
 listens only on `127.0.0.1`, so other devices on your network cannot reach it, and each start
-uses a new access token. The only network traffic is the one-time downloads above, from
+uses a new access token.
+
+The packaged ScriptCut (installer or ZIP) sends your email address when you sign in. When it starts, it sends your sign-in
+token, the app version and a random ID for your PC. This shows the developer who uses the app. Running
+ScriptCut from this source code needs no sign-in and sends nothing.
+
+The only other network traffic is the one-time downloads above, from
 python.org, the Python Package Index, GitHub (FFmpeg), Hugging Face (the model) and, only if
 it is missing, Microsoft (the Visual C++ runtime).
 
@@ -69,5 +86,5 @@ Tests that render video need FFmpeg on PATH.
 
 ScriptCut loads compatible API v1 extensions from `%LOCALAPPDATA%\ScriptCut\extensions`
 when it starts. Only install extensions you trust. They run locally and may add editing
-steps, a caption preview, or extra files to Export. Projects use the `.scriptcut`
+steps, a caption preview, a screen before the editor, or extra files to Export. Projects use the `.scriptcut`
 format and retain extension data when you open them without the extension.

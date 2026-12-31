@@ -12,3 +12,6 @@ Third-party components downloaded at first run (not included in this repository)
 Bundled with the UI:
 Inter typeface (scriptcut/web/fonts/) by The Inter Project Authors, licensed under the SIL Open Font License 1.1
 (see scriptcut/web/fonts/Inter-OFL.txt). Icon shapes follow the Lucide icon set (ISC licence).
+
+The Windows installer also contains the Python embeddable package (PSF License, see runtime\LICENSE.txt), pip (MIT) and the
+Microsoft Visual C++ Redistributable. It downloads the Python packages from PyPI during setup.
