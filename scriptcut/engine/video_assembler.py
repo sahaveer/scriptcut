@@ -2,11 +2,13 @@ import os
 import sys
 import json
 import subprocess
+import tempfile
 import time
+from fractions import Fraction
 from pathlib import Path
 from typing import List, Dict, Any, Tuple, Optional, Callable
 
-from scriptcut.engine.audio_mastering import master_source_audio, FFMPEG_BIN
+from scriptcut.engine.audio_mastering import join_source_audio, master_source_audio, FFMPEG_BIN
 
 FFPROBE_BIN = "ffprobe"
 
@@ -86,6 +88,14 @@ def build_audio_graph(segments: List[Tuple[float, float, int]]) -> str:
     return ";".join(parts)
 
 
+def exact_fps(fps: float) -> Fraction:
+    """29.97 as 30000/1001, 30.0 as 30/1. Camera rates are whole numbers or whole numbers * 1000/1001."""
+    whole, ntsc = Fraction(round(fps)), Fraction(round(fps * 1.001) * 1000, 1001)
+    if abs(fps - whole) < 0.002:
+        return whole
+    return ntsc if abs(fps - ntsc) < 0.002 else Fraction(fps).limit_denominator(1001)
+
+
 def assemble_first_cut(
     input_video: str,
     output_video: str,
@@ -98,8 +108,12 @@ def assemble_first_cut(
     sources: Optional[List[str]] = None,
     clip_offsets: Optional[List[float]] = None,
     encoder: Optional[Any] = None,
+    clip_filters: Optional[List[Optional[str]]] = None,
+    clip_lengths: Optional[List[float]] = None,
 ) -> Dict[str, Any]:
-    """encoder: scriptcut.engine.encoders.Encoder from pick(); defaults to the HEVC chain."""
+    """encoder: scriptcut.engine.encoders.Encoder from pick(); defaults to the HEVC chain.
+    clip_filters: scriptcut.engine.framing.export_filters(), one per source. None keeps the recorded picture.
+    clip_lengths: seconds each of several sources takes on the timeline."""
     def report_progress(pct: float, stage: str, detail: str):
         if progress_callback:
             try:
@@ -126,6 +140,7 @@ def assemble_first_cut(
     # Dynamically probe source video specs: resolution, fps, 10-bit color, and EXACT raw bitrate
     spec_src = Path(sources[0]).resolve() if sources and len(sources) > 1 and clip_offsets else in_p
     spec = _probe_source(spec_src)
+    several = bool(sources and len(sources) > 1 and clip_offsets)
     if spec["codec_name"] == "unknown":
         raise ValueError("No camera video stream found. Upload or relink the matching video before exporting.")
     temp_dir = out_p.parent / f"tmp_{int(time.time() * 1000)}"
@@ -161,37 +176,20 @@ def assemble_first_cut(
             report_progress(5.0, "audio_mastering", f"Running studio audio DSP mastering ({audio_preset})...")
             master_wav = temp_dir / "mastered_source.wav"
             cleanup_master_wav = True
-            if sources and len(sources) > 1:
-                raw_audio_tmp = temp_dir / "raw_concat_audio.wav"
-                concat_list_wav = temp_dir / "audio_sources.txt"
-                temp_wavs = []
-                try:
-                    for s_idx, sp in enumerate(sources):
-                        w_p = temp_dir / f"src_{s_idx}.wav"
-                        subprocess.run([
-                            FFMPEG_BIN, "-y", "-v", "error",
-                            "-i", str(sp), "-vn", "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2",
-                            str(w_p)
-                        ], check=True)
-                        temp_wavs.append(w_p)
-                    with open(concat_list_wav, "w", encoding="utf-8") as f:
-                        for w_p in temp_wavs:
-                            f.write(f"file '{w_p.as_posix()}'\n")
-                    subprocess.run([
-                        FFMPEG_BIN, "-y", "-v", "error",
-                        "-f", "concat", "-safe", "0", "-i", str(concat_list_wav),
-                        "-c", "copy", str(raw_audio_tmp)
-                    ], check=True)
-                    master_source_audio(str(raw_audio_tmp), str(master_wav), preset=audio_preset)
-                finally:
-                    for w_p in temp_wavs:
-                        w_p.unlink(missing_ok=True)
-                    concat_list_wav.unlink(missing_ok=True)
-                    raw_audio_tmp.unlink(missing_ok=True)
+            if several:
+                joined = temp_dir / "joined_source.wav"
+                with tempfile.TemporaryDirectory(dir=temp_dir) as work:
+                    join_source_audio(sources, joined, work, clip_lengths)
+                master_source_audio(str(joined), str(master_wav), preset=audio_preset)
+                joined.unlink(missing_ok=True)
             else:
                 master_source_audio(str(in_p), str(master_wav), preset=audio_preset)
             report_progress(15.0, "audio_mastering", "Studio audio mastering complete. Preparing video cuts...")
     else:
+        if several:  # in_p holds only the first clip's sound
+            master_wav, cleanup_master_wav = temp_dir / "joined_source.wav", True
+            with tempfile.TemporaryDirectory(dir=temp_dir) as work:
+                join_source_audio(sources, master_wav, work, clip_lengths)
         report_progress(15.0, "audio_mastering", "Audio verified. Preparing video cuts...")
 
     # Snap every keep segment to the source's frame grid so each video piece has an exact
@@ -201,9 +199,9 @@ def assemble_first_cut(
     if not segments:
         raise ValueError("No keep segments are at least one frame long")
 
-    def _map_segment_to_sources(s: float, e: float, n_frames: int) -> List[Tuple[Path, float, int]]:
-        if not sources or len(sources) <= 1 or not clip_offsets:
-            return [(in_p, s, n_frames)]
+    def _map_segment_to_sources(s: float, e: float, n_frames: int) -> List[Tuple[Path, float, int, int]]:
+        if not several:
+            return [(in_p, s, n_frames, 0)]
         pieces_mapped = []
         rem_frames = n_frames
         cur_s = s
@@ -224,10 +222,21 @@ def assemble_first_cut(
                 sub_frames = rem_frames
             sub_frames = min(sub_frames, rem_frames)
             local_s = max(0.0, cur_s - c_off)
-            pieces_mapped.append((c_src, local_s, sub_frames))
+            pieces_mapped.append((c_src, local_s, sub_frames, c_idx))
             rem_frames -= sub_frames
             cur_s = sub_end
         return pieces_mapped
+
+    # Constant frame rate per piece: VFR phone footage keeps the exact frame count / length.
+    # The pieces are joined without re-encoding on the first piece's clock, so clips of different frame
+    # rates (30 and 29.97) must share one exact rate and one clock, or the picture is stretched.
+    rate_text, clock_args = f"{fps:.6f}", []
+    if several:
+        rate = exact_fps(fps)
+        rate_text, ticks = f"{rate.numerator}/{rate.denominator}", rate.numerator
+        while ticks < 10_000:
+            ticks *= 2
+        clock_args = ["-video_track_timescale", str(ticks)]
 
     total_segments = len(segments)
     chunk_files = []
@@ -237,7 +246,8 @@ def assemble_first_cut(
         mapped_pieces = _map_segment_to_sources(s, e, n_frames)
         cur_pct = 15.0 + (i / max(total_segments, 1)) * 67.0
         report_progress(round(cur_pct, 1), "slicing", f"Slicing clip {i+1} of {total_segments}...")
-        for src_file, local_s, piece_frames in mapped_pieces:
+        for src_file, local_s, piece_frames, clip_no in mapped_pieces:
+            shape = clip_filters[clip_no] if clip_filters else None
             chunk_path = temp_dir / f"chunk_{chunk_idx:04d}.mp4"
             chunk_files.append(chunk_path)
             chunk_idx += 1
@@ -247,10 +257,10 @@ def assemble_first_cut(
                 "-i", str(src_file),
                 "-frames:v", str(piece_frames),
                 "-map", "0:v:0", "-an",
-                # Constant frame rate per piece: VFR phone footage keeps the exact frame count / length.
-                "-vf", f"fps={fps:.6f},setpts=PTS-STARTPTS",
+                "-vf", f"fps={rate_text}," + (f"{shape}," if shape else "") + "setpts=PTS-STARTPTS",
                 "-avoid_negative_ts", "make_zero",
                 "__VIDEO_ARGS__",
+                *clock_args,
                 str(chunk_path)
             ]
 

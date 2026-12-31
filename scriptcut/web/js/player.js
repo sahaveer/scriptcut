@@ -22,6 +22,21 @@ export function createPlayer(root, { onTime } = {}) {
   const controls = h("div", { class: "player-controls" }, playBtn, seek, clock);
   root.append(frame, controls);
 
+  let parts = [], shownPart = null;
+  // Show only the part of the picture that the export keeps. Each clip has its own.
+  function crop(position) {
+    const t = media.currentTime || 0;
+    const part = parts.findLast((c) => c.start <= t + 0.001) || parts[0];
+    if (!part || (part === shownPart && position === undefined)) return;
+    shownPart = part;
+    const [x, y, w, height] = position === undefined || !part.range ? part.crop
+      : part.range[0].map((from, i) => from + (part.range[1][i] - from) * position);
+    const whole = w > 0.999 && height > 0.999;
+    media.classList.toggle("is-cropped", !whole);
+    Object.assign(media.style, whole ? { left: "", top: "", width: "", height: "" }
+      : { left: `${-x / w * 100}%`, top: `${-y / height * 100}%`, width: `${100 / w}%`, height: `${100 / height}%` });
+  }
+
   let keeps = [], total = 0, cues = [], showCaptions = false, preset = "bold_pop", src = null, watchdog = null;
 
   function inKeep(t) {
@@ -68,6 +83,7 @@ export function createPlayer(root, { onTime } = {}) {
   function paint() {
     const t = media.currentTime || 0;
     const e = editedAt(t);
+    crop();
     clock.textContent = `${fmtTime(e)} / ${fmtTime(total)}`;
     if (document.activeElement !== seek) seek.value = String(total ? Math.round((e / total) * 1000) : 0);
     if (renderer) renderer.time(e);
@@ -126,6 +142,10 @@ export function createPlayer(root, { onTime } = {}) {
       audioCard.hidden = !isAudio;
       frame.dataset.shape = project.canvas.height > project.canvas.width ? "tall"
         : project.canvas.height === project.canvas.width ? "square" : "wide";
+      parts = project.frame?.clips || [];
+      shownPart = null;
+      frame.style.aspectRatio = parts.some((c) => c.crop[2] < 0.999 || c.crop[3] < 0.999)
+        ? `${project.canvas.width} / ${project.canvas.height}` : "";
       if (project.media.url && project.media.url !== src) {
         src = project.media.url;
         media.src = src;
@@ -142,6 +162,7 @@ export function createPlayer(root, { onTime } = {}) {
       renderer = null;
     },
     toggle,
+    previewPosition: crop,
     seekRaw(t, play) {
       media.currentTime = t;
       if (play) media.play().catch(() => {});

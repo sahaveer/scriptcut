@@ -3,6 +3,8 @@
 - Host must be 127.0.0.1:<port> or localhost:<port> (blocks DNS-rebinding).
 - POST / PUT / PATCH / DELETE must carry an Origin equal to http://127.0.0.1:<port> or http://localhost:<port>.
 - Every /api/* request needs the sc_session cookie (a random token set by the launcher URL).
+- While phone editing is on, its own listener has its own exact host, origin and cookie (scriptcut/server/phone.py).
+  Without that cookie the phone gets only the page that asks for the code.
 """
 from __future__ import annotations
 
@@ -10,6 +12,8 @@ import hmac
 import json
 
 from starlette.requests import cookie_parser
+
+from scriptcut.server import phone as phone_access
 
 COOKIE_PREFIX = "sc_session_"
 
@@ -42,8 +46,9 @@ def token_matches(candidate: str | None, token: str) -> bool:
 
 
 class SecurityMiddleware:
-    def __init__(self, app, *, token: str, port: int):
+    def __init__(self, app, *, token: str, port: int, phone=None):
         self.app = app
+        self.phone = phone
         self.token = token
         self.hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
         self.origins = {f"http://127.0.0.1:{port}", f"http://localhost:{port}"}
@@ -64,19 +69,34 @@ class SecurityMiddleware:
         if scope["type"] not in ("http", "websocket"):
             return await self.app(scope, receive, send)
         headers = _headers(scope)
+        host = headers.get("host", "")
+        on_phone = self.phone is not None and self.phone.owns(scope, host)
+        origins = {f"http://{host}"} if on_phone else self.origins
+        cookies = headers.get("cookie", "")
+        known = (self.phone.knows(_cookie(cookies, phone_access.COOKIE)) if on_phone
+                 else token_matches(_cookie(cookies, self.cookie), self.token))
         if scope["type"] == "websocket":
-            if (headers.get("host", "") not in self.hosts or headers.get("origin") not in self.origins
-                    or not token_matches(_cookie(headers.get("cookie", ""), self.cookie), self.token)):
+            if not (on_phone or host in self.hosts) or headers.get("origin") not in origins or not known:
                 return await self._reject_ws(send)
             return await self.app(scope, receive, send)
-        if headers.get("host", "") not in self.hosts:
+        if not on_phone and host not in self.hosts:
             return await self._reject(send, 400, "Bad host")
         method = scope.get("method", "GET").upper()
-        if method in BODY_METHODS and headers.get("origin") not in self.origins:
+        if method in BODY_METHODS and headers.get("origin") not in origins:
             return await self._reject(send, 403, "Bad origin")
         path = scope.get("path", "")
-        if path == "/api" or path.startswith("/api/"):
-            if not token_matches(_cookie(headers.get("cookie", ""), self.cookie), self.token):
+        if on_phone:
+            if path == phone_access.PAIR_PATH and method == "POST":
+                return await self.phone.pair(receive, send)
+            if not known and path not in phone_access.OPEN_FILES and not path.startswith("/fonts/"):
+                if path == "/":
+                    return await self.phone.page(send)
+                return await self._reject(send, 401, "Type the code from your PC first. Reload this page.")
+            if self.phone.pc_only(method, path):
+                return await self._reject(send, 403, "Do this on your PC.")
+            scope = {**scope, "scriptcut_phone": True}
+        elif path == "/api" or path.startswith("/api/"):
+            if not known:
                 return await self._reject(send, 401, "Open ScriptCut from its launcher")
 
         is_api = path.startswith("/api/")

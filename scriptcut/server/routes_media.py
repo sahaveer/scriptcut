@@ -1,6 +1,7 @@
 """Uploads (chunked, resumable), transcription into a new project, attach video, media streaming."""
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import shutil
@@ -15,7 +16,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from scriptcut import config, project_format
-from scriptcut.server import files
+from scriptcut.server import clips, files
 from scriptcut.server.jobs import JobError, Jobs
 from scriptcut.server.routes_projects import check_id, studio_call
 from scriptcut.server.state import Studio, valid_id
@@ -315,6 +316,64 @@ def build(app: FastAPI) -> APIRouter:
             name = files.display_name(info["filename"])
             return {"job_id": jobs.start("transcribe", guarded)}
 
+    @r.post("/projects/{project_id:path}/clips/{upload_id}")
+    def add_clip(project_id: str, upload_id: str):
+        """Transcribe another recording and put it at the end of the open project."""
+        check_id(project_id)
+        check_id(upload_id)
+        name = _upload_info(studio, upload_id)["filename"]
+        if not files.is_source_media(name) or files.kind_of(name) != "video":
+            raise HTTPException(422, "Choose a video file (MP4 or MOV).")
+
+        def run(report):
+            report(0.02, "Preparing the clip")
+            try:
+                meta = files.probe(path)
+            except ValueError:
+                raise JobError("This file can't be opened. Try exporting it again as MP4.")
+            if not meta["has_video"]:
+                raise JobError("This file has no picture. Choose a video file.")
+            if not meta["has_audio"]:
+                raise JobError("This video has no sound track")
+            report(0.05, "Listening to your audio")
+            heard = transcriber(studio.paths.models).transcribe(str(path), progress=lambda f: report(0.05 + 0.6 * f))
+            if not heard.get("words"):
+                raise JobError("No speech was found in this recording.")
+            report(0.66, "Joining the clips")
+            item = {"media_id": media_id, "name": files.display_name(name), "start": clips.total_length(items),
+                    "duration": float(meta["duration"]), "width": meta["width"], "height": meta["height"]}
+            joined = clips.build_preview(studio, items + [item], previous, lambda f: report(0.66 + 0.3 * f))
+            made.append(joined["preview"])
+            try:
+                clips.append(studio, project_id, previous, joined, heard["words"], heard["silences"], suggestions_for)
+            except ValueError as exc:
+                raise JobError(str(exc))
+            made.clear()
+            return {"project_id": project_id}
+
+        def guarded(report):
+            try:
+                return run(report)
+            except Exception:
+                for mid in [media_id, *made]:  # nothing in the project points at these yet
+                    shutil.rmtree(studio.paths.media / mid, ignore_errors=True)
+                raise
+
+        with model_jobs_lock, studio.lock:
+            if studio.active_id != project_id:
+                raise HTTPException(404, "Open the project first.")
+            if studio.meta.get("kind") != "video":
+                raise HTTPException(409, "Attach the video first")
+            if jobs.busy("setup"):
+                raise HTTPException(409, "Setup is already running.")
+            if jobs.busy("append"):
+                raise HTTPException(409, "Another clip is being added. Wait for it to finish.")
+            previous = copy.deepcopy(studio.meta.get("clips"))
+            items = copy.deepcopy(studio.clip_list())
+            made: List[str] = []
+            media_id, path, _ = _take_upload(studio, upload_id)
+            return {"job_id": jobs.start("append", guarded)}
+
     @r.post("/projects/{project_id:path}/attach/{upload_id}")
     def attach_video(project_id: str, upload_id: str):
         check_id(project_id)
@@ -399,7 +458,8 @@ def build(app: FastAPI) -> APIRouter:
     @r.get("/media/{media_id:path}")
     def get_media(media_id: str):
         check_id(media_id)
-        allowed = {studio.meta.get("media_id"), studio.meta.get("proxy_id")} - {None}
+        allowed = {studio.meta.get("media_id"), studio.meta.get("proxy_id"),
+                   (studio.meta.get("clips") or {}).get("preview")} - {None}
         if studio.active is None:
             raise HTTPException(404, "Not found")
         path = studio.media_file(media_id) if media_id in allowed else studio.asset_file(media_id)

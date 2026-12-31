@@ -138,3 +138,10 @@ Each line: what was decided — why — what it costs if wrong.
   in the paid Studio only. It is not part of the free core: there is no Storyboard here and the caption
   burner test stays skipped. No code change was needed here before publishing.
 - 2026-12-13: Setup supports multiple pinned Whisper models and saves the active model and CPU or GPU choice in the models folder. Existing Turbo installs remain usable without settings.
+- 2026-12-31: Frame shape, several clips, Clean voice, lossless master, export bar with free space check, and phone editing.
+  - Clips are stored in `meta.clips` by media id, with one joined preview file. The export reads the original recordings.
+    Clip and preview ids are also kept in `meta.old_media`, so deletion and the start-up clean-up treat them as in use.
+  - Frame shape has a position slider. There is no face search: it would need another model.
+  - Phone editing binds only to a 100.64.0.0/10 address from the Tailscale command, has its own cookie, and blocks setup,
+    Explorer and the phone switch itself from the phone.
+  - A lossless master needs clips with the same picture size, colour and sound format. It ignores the frame shape.

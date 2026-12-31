@@ -34,6 +34,11 @@ class PacingBody(Rev):
     level: Literal["tight", "natural", "relaxed"]
 
 
+class ShapeBody(Rev):
+    shape: Literal["original", "9:16", "16:9", "1:1"]
+    position: float = Field(default=0.5, ge=0, le=1)
+
+
 class WordTextBody(Rev):
     word_id: int
     text: str = Field(min_length=1, max_length=200)
@@ -93,6 +98,27 @@ def build(app: FastAPI) -> APIRouter:
                 else:
                     s["deleted_with_words"] = with_words
             studio.meta["pacing"] = body.level
+        return studio_call(studio.commit, body.revision, op)
+
+    @r.post("/edit/shape")
+    def shape(body: ShapeBody):
+        studio_call(studio.require_active)
+        if studio.meta.get("kind") != "video":
+            raise HTTPException(409, "Attach the video first")
+
+        def op(m):
+            meta = studio.meta
+            if not meta.get("clips"):  # projects from older versions can hold the size of a turned phone video
+                source = studio.media_file(str(meta.get("media_id") or ""))
+                try:
+                    info = files.probe(source)
+                    m.orig_width, m.orig_height = info["width"] or m.orig_width, info["height"] or m.orig_height
+                except (TypeError, ValueError):
+                    pass
+            meta.setdefault("recorded_canvas", [m.width, m.height])
+            meta["frame_shape"] = None if body.shape == "original" else body.shape
+            meta["frame_position"] = body.position
+            m.width, m.height = studio.frame_canvas() if meta["frame_shape"] else meta["recorded_canvas"]
         return studio_call(studio.commit, body.revision, op)
 
     @r.post("/edit/word_text")

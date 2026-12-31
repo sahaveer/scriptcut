@@ -55,8 +55,8 @@ def build(app: FastAPI) -> APIRouter:
     def delete_project(project_id: str):
         check_id(project_id)
         jobs = getattr(app.state, "jobs", None)
-        if jobs is not None and jobs.busy(("attach", "export")):
-            raise HTTPException(409, "Wait for the export to finish, then delete the project.")
+        if jobs is not None and jobs.busy(("attach", "append", "export")):
+            raise HTTPException(409, "Wait for the running export or upload to finish, then delete the project.")
         studio_call(studio.delete, project_id)
         return {"ok": True}
 

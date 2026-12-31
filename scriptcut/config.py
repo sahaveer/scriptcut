@@ -179,6 +179,12 @@ def ffprobe() -> str:
     return _tool("ffprobe")
 
 
+def voice_cleaner(tools: Optional[Path] = None) -> Optional[Path]:
+    """The Clean voice tool (DeepFilterNet), or None until the user installs it."""
+    exe = (tools or paths().tools) / "deepfilter" / "deep-filter.exe"
+    return exe if exe.is_file() else None
+
+
 def ffmpeg_or_name() -> str:
     """Resolved FFmpeg path, or plain 'ffmpeg' so callers fail with a normal subprocess error."""
     try:

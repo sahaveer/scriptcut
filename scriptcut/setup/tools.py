@@ -24,7 +24,7 @@ from scriptcut import __version__, config
 
 MIN_FREE_BYTES = 3 * 1024 ** 3
 GIB = 1024 ** 3
-COMPONENTS = ("ffmpeg", "model")
+COMPONENTS = ("ffmpeg", "model", "voice")
 CHUNK = 1024 * 1024
 RETRIES_PER_MIRROR = 4
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -75,6 +75,14 @@ def verify_model(folder: Path) -> bool:
         list(segments)
         return True
     except Exception:
+        return False
+
+
+def verify_voice(exe: Path) -> bool:
+    try:
+        return subprocess.run([str(exe), "--version"], capture_output=True, timeout=30,
+                              creationflags=_NO_WINDOW).returncode == 0
+    except (OSError, subprocess.SubprocessError):
         return False
 
 
@@ -157,6 +165,8 @@ def status(paths: Optional[config.Paths] = None, manifest: Optional[dict] = None
              "size": _model_size(catalog[config.default_model(catalog)])}
     return {
         "ffmpeg": ffmpeg,
+        "voice": {"ok": config.voice_cleaner(paths.tools) is not None,
+                  "size": sum(f["size"] for f in manifest.get("voice", {}).get("files", []))},
         "model": model,
         "models": models,
         "active_model": active,
@@ -321,6 +331,20 @@ def _install_ffmpeg(paths: config.Paths, spec: dict, progress: Progress) -> None
         _remove(downloads)
 
 
+def _install_voice(paths: config.Paths, spec: dict, progress: Progress) -> None:
+    entry = spec["files"][0]
+    new = paths.tools / "deepfilter.new"
+    _remove(new)
+    part = download(entry, new / "deep-filter.part",
+                    _byte_reporter(progress, spec["files"], "Downloading Clean voice", 0.0, 0.9)(0))
+    exe = part.rename(new / "deep-filter.exe")
+    progress(0.95, "Checking Clean voice works")
+    if not verify_voice(exe):
+        _remove(new)
+        raise SetupError("Clean voice was downloaded but does not start on this PC. Please retry.")
+    _swap_in(new, paths.tools / "deepfilter")
+
+
 def _install_model(paths: config.Paths, spec: dict, progress: Progress) -> None:
     final = paths.models / spec["folder"]
     partial = final.with_name(final.name + ".partial")
@@ -355,6 +379,12 @@ def install(component: str, progress: Progress, paths: Optional[config.Paths] = 
         _check_space(paths.tools)
         _install_ffmpeg(paths, manifest["ffmpeg"], progress)
         return _ffmpeg_status(paths)
+    if component == "voice":
+        if config.voice_cleaner(paths.tools) is None:
+            _check_space(paths.tools, GIB // 4)
+            _install_voice(paths, manifest["voice"], progress)
+        progress(1.0, "Clean voice is installed")
+        return {"ok": True}
     catalog = manifest["models"]
     model_id = model_id if model_id is not None else config.default_model(catalog)
     spec = catalog[model_id]

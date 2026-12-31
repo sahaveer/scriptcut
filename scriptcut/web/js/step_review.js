@@ -4,9 +4,12 @@ import { h, button, clear, fmtPrecise, toast } from "./dom.js";
 import { state, edit, reloadProject } from "./state.js";
 import { createTranscript } from "./transcript.js";
 import { createPlayer } from "./player.js";
+import { addClip } from "./step_progress.js";
 
 const PACING = [["tight", "Tight"], ["natural", "Natural"], ["relaxed", "Relaxed"]];
 const PRESETS = [["bold_pop", "Bold Pop"], ["clean", "Clean"], ["neon", "Neon"], ["bilingual", "Bilingual"]];
+
+const SHAPES = [["original", "Original"], ["9:16", "9:16"], ["16:9", "16:9"], ["1:1", "1:1"]];
 
 const LONG_PAUSE = 0.75;  // seconds: "Cut silences" keeps normal gaps
 let keptOnly = false;      // a display choice, kept while the app is open
@@ -65,9 +68,41 @@ export function renderReview(root, { onExport }) {
     tiles.append(t);
   }
   const attach = h("div", { class: "notice", hidden: true });
+
+  const shapes = h("div", { class: "segmented", role: "radiogroup", "aria-label": "Frame shape" });
+  for (const [key, label] of SHAPES) {
+    shapes.append(h("button", { type: "button", role: "radio", class: "seg", "data-shape": key, text: label, onclick: () => {
+      if (state.project.frame.shape !== key) edit("/api/edit/shape", { shape: key, position: 0.5 });
+    } }));
+  }
+  const position = h("input", { type: "range", class: "scrub", id: "frame-position", min: "0", max: "100", "aria-label": "Part of the picture to keep" });
+  const positionRow = h("div", { class: "frame-position", hidden: true }, h("span", { class: "muted", text: "Move the picture" }), position);
+  position.addEventListener("input", () => player.previewPosition(Number(position.value) / 100));
+  position.addEventListener("change", () => edit("/api/edit/shape", { shape: state.project.frame.shape, position: Number(position.value) / 100 }));
+
+  const clipInput = h("input", { type: "file", class: "visually-hidden", id: "clip-input", tabindex: "-1", accept: ".mp4,.mov,.m4v,.mkv,.webm,.avi", "aria-label": "Choose a video to add at the end" });
+  const addButton = button("Add clip", { icon: "plus", title: "Add another recording at the end", id: "add-clip", onclick: () => clipInput.click() });
+  const clipStatus = h("p", { class: "muted", "aria-live": "polite" });
+  clipInput.addEventListener("change", async () => {
+    const file = clipInput.files[0], id = state.project.project_id;
+    clipInput.value = "";
+    if (!file) return;
+    addButton.disabled = true;
+    try {
+      await addClip(id, file, (f, step) => { clipStatus.textContent = `${step} ${Math.round(f * 100)}%`; });
+      if (state.project?.project_id === id) await reloadProject();
+      toast(`Added ${file.name} at the end`);
+    } catch (err) {
+      clipStatus.textContent = "";
+      toast(err.message, "error");
+    }
+    addButton.disabled = false;
+  });
+  const frameRow = h("div", { class: "frame-row", hidden: true },
+    h("div", { class: "frame-line" }, h("span", { class: "muted", text: "Frame" }), shapes, addButton, clipInput), positionRow, clipStatus);
   const next = button("Continue to export", { kind: "primary", cls: "phone-export", onclick: () => onExport() });
   const side = h("aside", { class: "preview-pane", "aria-label": "Preview" },
-    h("h2", { text: "Preview" }), playerBox,
+    h("h2", { text: "Preview" }), playerBox, frameRow,
     h("div", { class: "captions-row" }, capSwitch, tiles),
     attach, next);
   root.append(h("section", { class: "review" },
@@ -171,6 +206,13 @@ export function renderReview(root, { onExport }) {
     restoreAll.disabled = !p.words.some((w) => w.is_deleted) && !p.pauses.some((x) => x.is_deleted);
     silences.disabled = !p.pauses.some((x) => !x.is_deleted && x.end - x.start >= LONG_PAUSE);
     pacing.querySelectorAll(".seg").forEach((b) => b.setAttribute("aria-checked", String(b.dataset.pacing === p.pacing)));
+    frameRow.hidden = !p.frame;
+    if (p.frame) {
+      shapes.querySelectorAll(".seg").forEach((b) => b.setAttribute("aria-checked", String(b.dataset.shape === p.frame.shape)));
+      positionRow.hidden = !p.frame.movable;
+      position.value = String(Math.round(p.frame.position * 100));
+      if (!addButton.disabled || p.clips.length > 1) clipStatus.textContent = p.clips.length > 1 ? `${p.clips.length} clips: ${p.clips.map((c) => c.name).join(", ")}` : "";
+    }
     capSwitch.setAttribute("aria-checked", String(p.captions.enabled));
     tiles.hidden = !p.captions.enabled;
     tiles.querySelectorAll(".tile").forEach((t) => t.setAttribute("aria-checked", String(t.dataset.preset === p.captions.preset)));

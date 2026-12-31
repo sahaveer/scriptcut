@@ -9,6 +9,8 @@ import { renderAdd } from "./step_add.js";
 import { renderProgress, runFirstCut } from "./step_progress.js";
 import { renderReview } from "./step_review.js";
 import { renderExport } from "./step_export.js";
+import { refreshExport } from "./export_bar.js";
+import { setupPhone } from "./phone.js";
 
 let STEPS = [["add", "Add"], ["progress", "AI first cut"], ["review", "Review"], ["export", "Export"]];
 const main = document.getElementById("app");
@@ -120,7 +122,7 @@ async function showStep(step) {
   paintStepper();
   if (step === "add") renderAdd(main, { onStart: start, onOpen: openProject });
   else if (step === "review") review = renderReview(main, { onExport: () => go("export") });
-  else if (step === "export") renderExport(main, { onBack: () => go("review") });
+  else if (step === "export") renderExport(main, { onBack: () => go("review"), onProjects: () => go("add") });
   else if (extraSteps.has(step)) {
     clear(main);
     const ctx = {api, state, edit, subscribe, h, toast, player: createPlayer, createPlayer,
@@ -143,14 +145,14 @@ async function openProject(id) {
   } catch (err) { toast(err.message, "error"); }
 }
 
-async function start(file, aspect) {
+async function start(files, aspect) {
   setStep("progress");
   main.dataset.view = "progress";
   paintStepper();
   const ui = renderProgress(main);
   try {
-    const projectId = await runFirstCut(ui, file, aspect);
-    await openProject(projectId);
+    await runFirstCut(ui, files, aspect);
+    await go("review");
   } catch (err) {
     ui.fail(err.message, () => go("add"));
   }
@@ -198,6 +200,10 @@ async function boot() {
     clear(main).append(h("section", { class: "card" }, h("h1", { text: "ScriptCut can't start" }), h("p", { class: "lead", text: err.message })));
     return;
   }
+  try { state.phone = (await api.get("/api/session")).phone; } catch { /* the PC layout is a safe default */ }
+  const phoneButton = document.getElementById("phone-btn");
+  phoneButton.hidden = state.phone;
+  setupPhone(phoneButton, document.getElementById("phone-panel"));
   try {
     const {steps, notices} = await loadExtensions();
     STEPS = orderedSteps(STEPS, steps, notices);
@@ -209,10 +215,11 @@ async function boot() {
   if (!status.ready) {
     state.step = main.dataset.view = "setup";
     paintStepper();
-    renderSetup(main, status, () => { modelButton.hidden = false; state.step = "add"; go("add"); });
+    renderSetup(main, status, () => { modelButton.hidden = state.phone; state.step = "add"; go("add"); });
     return;
   }
-  modelButton.hidden = false;
+  modelButton.hidden = state.phone;  // models are managed on the PC
+  refreshExport();
   try {
     const current = await api.get("/api/project?if_open=1");
     if (!current) return go("add");

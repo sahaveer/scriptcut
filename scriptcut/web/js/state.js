@@ -3,7 +3,7 @@ import { api, isStale } from "./api.js";
 import { toast } from "./dom.js";
 
 const listeners = new Set();
-export const state = { project: null, step: "add", busy: false };
+export const state = { project: null, step: "add", busy: false, phone: false };
 
 export function subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); }
 function emit(reason) { for (const fn of listeners) fn(state, reason); }

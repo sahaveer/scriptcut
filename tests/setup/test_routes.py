@@ -85,7 +85,7 @@ def test_status_catalog(client, monkeypatch, gpu, fits):
     monkeypatch.setattr(tools, "gpu_info", lambda: gpu)
     status = install_models(client, "medium", "small")
     assert status == client.get("/api/setup/status").json()
-    assert set(status) == {"ffmpeg", "model", "models", "active_model", "device", "gpu", "disk_free_gb", "ready"}
+    assert set(status) == {"ffmpeg", "voice", "model", "models", "active_model", "device", "gpu", "disk_free_gb", "ready"}
     assert status["gpu"] == gpu and status["active_model"] == "medium" and status["device"] == "cpu"
     assert status["model"] == {"ok": True, "size": status["models"][2]["size"]}
     assert [m["fits_gpu"] for m in status["models"]] == fits

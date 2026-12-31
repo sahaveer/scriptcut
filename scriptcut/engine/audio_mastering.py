@@ -19,6 +19,27 @@ from typing import Dict, Any, Optional
 FFMPEG_BIN = "ffmpeg"  # resolved on PATH; runtime_paths.configure_local_engines() puts the app copy first
 
 AUDIO_DSP_PRESETS = {
+    "voice_df": {
+        "name": "Clean voice (removes echo and noise)",
+        "use_deepfilter": True,
+        # Quiet recordings are raised to this level first. Below it DeepFilterNet can take the opening
+        # words for noise, and the fixed compressor and gate levels below miss the voice.
+        "input_lufs": -16.0,
+        "target_lufs": -13.5,
+        "target_tp": -1.0,
+        "target_lra": 4.0,
+        "filter_chain": (
+            "highpass=f=80,"
+            "equalizer=f=300:t=q:w=1.4:g=-4.0,"
+            "equalizer=f=4000:t=q:w=0.9:g=6.0,"
+            "equalizer=f=10000:t=h:g=3.0,"
+            "deesser=i=0.5,"
+            "acompressor=threshold=-24dB:ratio=3:attack=8:release=150:makeup=4.0,"
+            "agate=threshold=0.02:ratio=3:range=0.1:attack=4:release=250:knee=4,"
+            "volume=1.5dB,"
+            "alimiter=limit=0.89:attack=3:release=60:level=disabled"
+        )
+    },
     "voice_punchy": {
         "name": "🔥 Social Punchy Voice (Studio Master)",
         # True 1:1 parity with the browser preview (INV-013).
@@ -80,6 +101,35 @@ AUDIO_DSP_PRESETS = {
     }
 }
 
+def _raise_quiet_recording(source: Path, target_lufs: float, raised: Path) -> Path:
+    """One steady gain up to target_lufs, or the source itself when it is loud enough or silent."""
+    lufs = verify_loudness(str(source))["integrated_lufs"]
+    if lufs >= target_lufs or lufs <= -60:
+        return source
+    subprocess.run([
+        FFMPEG_BIN, "-y", "-v", "error", "-i", str(source),
+        "-af", f"volume={target_lufs - lufs:.2f}dB,alimiter=limit=0.89:attack=3:release=60:level=disabled",
+        "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2", str(raised),
+    ], check=True)
+    return raised
+
+
+def _remove_echo(source: Path, input_lufs: float, work: Path) -> Path:
+    from scriptcut import config
+    tool = config.voice_cleaner()
+    if tool is None:
+        raise FileNotFoundError("The Clean voice tool is not installed.")
+    raw = work / "raw.wav"
+    subprocess.run([FFMPEG_BIN, "-y", "-v", "error", "-i", str(source), "-vn",
+                    "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2", str(raw)], check=True)
+    raw = _raise_quiet_recording(raw, input_lufs, work / "raised.wav")
+    out = work / "clean"
+    out.mkdir()
+    # -D makes up for the filter's delay, so the voice stays in step with the picture.
+    subprocess.run([str(tool), "-D", "-o", str(out), str(raw)], check=True, capture_output=True)
+    return out / raw.name
+
+
 def master_source_audio(
     input_video: str,
     output_wav: str,
@@ -100,26 +150,51 @@ def master_source_audio(
 
     dsp_config = AUDIO_DSP_PRESETS.get(preset, AUDIO_DSP_PRESETS["voice_punchy"])
     filter_chain = dsp_config["filter_chain"]
-    cmd = [
-        FFMPEG_BIN, "-y", "-v", "error",
-        "-i", str(in_p),
-        "-vn",
-        "-af", filter_chain,
-        "-c:a", "pcm_s24le",
-        "-ar", "48000",
-        "-ac", "2",
-        str(out_p)
-    ]
-    subprocess.run(cmd, check=True)
+    use_deepfilter = dsp_config.get("use_deepfilter", False)
+    with TemporaryDirectory(prefix="voice_", dir=temp_dir or out_p.parent) as work:
+        source = _remove_echo(in_p, dsp_config["input_lufs"], Path(work)) if use_deepfilter else in_p
+        subprocess.run([
+            FFMPEG_BIN, "-y", "-v", "error",
+            "-i", str(source),
+            "-vn",
+            "-af", filter_chain,
+            "-c:a", "pcm_s24le",
+            "-ar", "48000",
+            "-ac", "2",
+            str(out_p)
+        ], check=True)
 
     return {
         "success": True,
         "master_wav": str(out_p),
         "preset": preset,
-        "deepfilter_applied": False,
+        "deepfilter_applied": use_deepfilter,
         "target_lufs": dsp_config["target_lufs"],
         "target_lra": dsp_config["target_lra"]
     }
+
+def join_source_audio(sources, output_wav, work, lengths=None):
+    """The sound of several recordings, one after the other, in one 48 kHz stereo WAV.
+
+    lengths: seconds each recording takes on the timeline; its sound is padded or trimmed to exactly that,
+    so the words of later recordings stay in step."""
+    work = Path(work)
+    entries = []
+    for index, source in enumerate(sources):
+        piece = work / f"source_{index}.wav"
+        exact = ["-af", "aresample=48000,apad", "-t", f"{lengths[index]:.6f}"] if lengths else []
+        subprocess.run([
+            FFMPEG_BIN, "-y", "-v", "error", "-i", str(source), "-vn", *exact,
+            "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2", str(piece),
+        ], check=True)
+        entries.append(f"file '{piece.name}'\n")
+    playlist = work / "sources.txt"
+    playlist.write_text("".join(entries), encoding="utf-8")
+    subprocess.run([
+        FFMPEG_BIN, "-y", "-v", "error", "-f", "concat", "-safe", "0",
+        "-i", str(playlist), "-c", "copy", str(output_wav),
+    ], check=True)
+
 
 def master_first_cut_audio(sources, output_wav, preset, temp_dir):
     """Build the continuous audio input used by First Cut export and preview."""
@@ -128,21 +203,8 @@ def master_first_cut_audio(sources, output_wav, preset, temp_dir):
 
     with TemporaryDirectory(prefix="first_cut_audio_", dir=temp_dir) as directory:
         work = Path(directory)
-        entries = []
-        for index, source in enumerate(sources):
-            piece = work / f"source_{index}.wav"
-            subprocess.run([
-                FFMPEG_BIN, "-y", "-v", "error", "-i", str(source), "-vn",
-                "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2", str(piece),
-            ], check=True)
-            entries.append(f"file '{piece.name}'\n")
-        playlist = work / "sources.txt"
-        playlist.write_text("".join(entries), encoding="utf-8")
         combined = work / "combined.wav"
-        subprocess.run([
-            FFMPEG_BIN, "-y", "-v", "error", "-f", "concat", "-safe", "0",
-            "-i", str(playlist), "-c", "copy", str(combined),
-        ], check=True)
+        join_source_audio(sources, combined, work)
         return master_source_audio(str(combined), str(output_wav), preset, directory)
 
 

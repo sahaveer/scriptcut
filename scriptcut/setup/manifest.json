@@ -15,6 +15,20 @@
       }
     ]
   },
+  "voice": {
+    "kind": "exe",
+    "version": "DeepFilterNet 0.5.6 (MIT or Apache-2.0)",
+    "files": [
+      {
+        "name": "deep-filter-0.5.6-x86_64-pc-windows-msvc.exe",
+        "size": 26912256,
+        "sha256": "75e11fa16445f560cb6b021521ddb89e89270d13b83089705d98776f58fd7915",
+        "urls": [
+          "https://github.com/Rikorose/DeepFilterNet/releases/download/v0.5.6/deep-filter-0.5.6-x86_64-pc-windows-msvc.exe"
+        ]
+      }
+    ]
+  },
   "models": {
     "small": {
       "label": "Small",

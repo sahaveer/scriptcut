@@ -13,7 +13,7 @@ from scriptcut.setup import tools
 
 
 class InstallBody(BaseModel):
-    components: list[str] = Field(min_length=1, max_length=2)
+    components: list[str] = Field(min_length=1, max_length=3)
     models: list[str] | None = Field(default=None, max_length=4)
 
 
@@ -37,19 +37,21 @@ def build(app: FastAPI) -> APIRouter:
         return tools.status(paths=paths)
 
     def require_idle():
-        if jobs.busy(("setup", "transcribe")):
+        if jobs.busy(("setup", "transcribe", "append")):
             raise HTTPException(409, "Wait for setup or transcription to finish.")
 
     @r.post("/install")
     def setup_install(body: InstallBody):
         if len(set(body.components)) != len(body.components) \
                 or any(c not in tools.COMPONENTS for c in body.components):
-            raise HTTPException(422, "Choose ffmpeg and/or model.")
+            raise HTTPException(422, "Choose ffmpeg, model and/or voice.")
         manifest = tools.load_manifest()
         catalog = manifest["models"]
         if any(model_id not in catalog for model_id in body.models or []):
             raise HTTPException(422, "Choose a speech model from the list.")
         wanted = [("ffmpeg", None)] if "ffmpeg" in body.components else []
+        if "voice" in body.components:
+            wanted.append(("voice", None))
         if "model" in body.components:
             model_ids = body.models or [config.default_model(catalog)]
             wanted.extend(("model", model_id) for model_id in dict.fromkeys(model_ids))

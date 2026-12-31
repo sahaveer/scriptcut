@@ -12,9 +12,9 @@ from fastapi import APIRouter, FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, StrictBool
 
-from scriptcut import project_format
+from scriptcut import config, project_format
 
-from scriptcut.server import files
+from scriptcut.server import export_space, files
 from scriptcut.server.jobs import JobError, Jobs
 from scriptcut.server.routes_projects import check_id
 from scriptcut.server.state import Studio
@@ -24,6 +24,8 @@ class ExportBody(BaseModel):
     revision: str = Field(max_length=64)
     enhance_voice: bool = True
     srt: bool = True
+    clean_voice: bool = False
+    lossless: bool = False
     options: dict[str, StrictBool] = Field(default_factory=dict)
 
 
@@ -33,8 +35,8 @@ def reveal_in_explorer(path: Path) -> None:
 
 
 def _next_version(folder: Path, stem: str) -> int:
-    pattern = re.compile(re.escape(stem) + r"_v(\d+)\.mp4$", re.IGNORECASE)
-    found = [int(m.group(1)) for p in folder.glob(f"{stem}_v*.mp4") if (m := pattern.match(p.name))]
+    pattern = re.compile(re.escape(stem) + r"_v(\d+)(_lossless)?\.(mp4|mkv)$", re.IGNORECASE)
+    found = [int(m.group(1)) for p in folder.glob(f"{stem}_v*") if (m := pattern.match(p.name))]
     return max(found, default=0) + 1
 
 
@@ -52,10 +54,12 @@ def build(app: FastAPI) -> APIRouter:
     studio: Studio = app.state.studio
     jobs: Jobs = app.state.jobs
     r = APIRouter(prefix="/api")
+    current: dict = {}   # the export the bar shows: job_id, project_id, name
+    made_here: dict = {}  # export id -> path, so a finished export opens while another project is open
 
     def export_path(export_id: str) -> Path:
         check_id(export_id)
-        rel = (studio.meta.get("exports") or {}).get(export_id) if studio.active else None
+        rel = ((studio.meta.get("exports") or {}).get(export_id) if studio.active else None) or made_here.get(export_id)
         if not rel:
             raise HTTPException(404, "Not found")
         path = (studio.paths.exports / rel).resolve()
@@ -79,8 +83,50 @@ def build(app: FastAPI) -> APIRouter:
             return [dict(key=o["key"], label=o["label"], default=o["default"], available=available(o))
                     for o in app.state.extensions["export_options"]]
 
+    def sources_now():
+        """(original files, clips) of the open project."""
+        clips = copy.deepcopy(studio.clip_list())
+        if len(clips) == 1:
+            return [Path(studio.active.video_path)], clips
+        sources = [studio.media_file(c["media_id"]) for c in clips]
+        if any(s is None for s in sources):
+            raise HTTPException(409, "A clip of this project is missing.")
+        return sources, clips
+
+    def space_for(lossless: bool, clean: bool) -> dict:
+        with studio.lock:
+            if studio.active is None:
+                raise HTTPException(404, "Open a project first")
+            if studio.meta.get("kind") != "video":
+                raise HTTPException(409, "Attach the video first")
+            sources, clips = sources_now()
+            edited = sum(k["end"] - k["start"] for k in studio.active.compute_keep_segments())
+        need = export_space.needed_bytes(sources, edited, clips[-1]["start"] + clips[-1]["duration"], lossless, clean)
+        return export_space.check(studio.paths.exports, need)
+
+    @r.get("/export/space")
+    def space(lossless: bool = False, clean: bool = False):
+        return space_for(lossless, clean)
+
+    @r.get("/export/current")
+    def current_export():
+        """The export that runs now, or the last one until it is dismissed. None when there is nothing to show."""
+        job = jobs.get(current["job_id"]) if current else None
+        return {**current, "job": job} if job else None
+
+    @r.post("/export/current/dismiss")
+    def dismiss():
+        if not jobs.busy("export"):
+            current.clear()
+        return {"ok": True}
+
     @r.post("/export")
     def start_export(body: ExportBody):
+        if body.clean_voice and not body.lossless and config.voice_cleaner(studio.paths.tools) is None:
+            raise HTTPException(409, "Install Clean voice first.")
+        room = space_for(body.lossless, body.clean_voice)
+        if not room["fits"]:
+            raise HTTPException(409, room["message"])
         with studio.lock:
             if studio.active is None:
                 raise HTTPException(404, "Open a project first")
@@ -97,11 +143,13 @@ def build(app: FastAPI) -> APIRouter:
             if not model.caption_cues:
                 model.repack_caption_cues()
             srt_text = model.export_srt_content() if body.srt else None
-            source = Path(model.video_path)
+            sources, clips = sources_now()
+            frame_canvas, position = studio.frame_canvas(), studio.frame_position
+            shaped = bool(studio.meta.get("frame_shape")) or len(clips) > 1
             name = studio.meta.get("name") or "video"
             pid = studio.active_id
             selected = [o for o in app.state.extensions["export_options"]
-                        if body.options.get(o["key"], o["default"]) and available(o)]
+                        if not body.lossless and body.options.get(o["key"], o["default"]) and available(o)]
             if selected:
                 captions = project_format.captions_document(model, keeps)
                 captions["layout"] = studio.caption_layout()
@@ -115,28 +163,52 @@ def build(app: FastAPI) -> APIRouter:
         folder.mkdir(parents=True, exist_ok=True)
 
         def run(report):
-            from scriptcut.engine import encoders
+            from scriptcut.engine import encoders, framing, lossless_master
             from scriptcut.engine.video_assembler import assemble_first_cut
-            report(0.02, "Choosing the video encoder")
-            real = files.probe(source)["duration"]
+            report(0.02, "Checking the video" if body.lossless else "Choosing the video encoder")
+            source, several = sources[0], len(sources) > 1
+            offsets, lengths = [c["start"] for c in clips], [c["duration"] for c in clips]
+            if several:
+                real = offsets[-1] + lengths[-1]
+            else:
+                info = files.probe(source)
+                real = info["duration"]
+                if shaped:  # the file knows best how large its picture is
+                    clips[0].update(width=info["width"], height=info["height"])
             cut_list = clamp_keeps(keeps, real) if real else keeps
             if not cut_list:
                 raise JobError("Everything is cut. Bring some words back first.")
-            try:
-                enc = encoders.pick("ffmpeg", "hevc")
-            except RuntimeError:
-                raise JobError("No working video encoder was found. Re-run the setup screen.")
+            enc = None
+            if not body.lossless:
+                try:
+                    enc = encoders.pick("ffmpeg", "hevc")
+                except RuntimeError:
+                    raise JobError("No working video encoder was found. Re-run the setup screen.")
             version = _next_version(folder, stem)
-            out = folder / f"{stem}_v{version}.mp4"
-            work = folder / f".{stem}_v{version}.part.mp4"
+            out = folder / (f"{stem}_v{version}_lossless.mkv" if body.lossless else f"{stem}_v{version}.mp4")
+            work = folder / f".{stem}_v{version}.part{out.suffix}"
             steps = {"audio_mastering": "Enhancing your voice", "slicing": "Cutting the video",
                      "audio_mux": "Joining the sound", "final_mux": "Saving the file"}
 
             def progress(pct, stage, _detail):
                 report(pct / 100.0 * (0.60 if selected else 0.97), steps.get(stage))
+            extra = {}
+            if body.clean_voice:
+                extra["audio_preset"] = "voice_df"
+            if several:
+                extra.update(sources=[str(s) for s in sources], clip_offsets=offsets, clip_lengths=lengths)
+            if shaped:
+                extra["clip_filters"] = framing.export_filters(clips, frame_canvas, position)
             try:
-                res = assemble_first_cut(str(source), str(work), cut_list, enhance_audio=body.enhance_voice,
-                                         progress_callback=progress, encoder=enc)
+                if body.lossless:
+                    report(0.04, "Writing the lossless master")
+                    pieces = lossless_master.clip_pieces(cut_list, offsets, [real] if not several else lengths)
+                    lossless_master.render(sources, pieces, work, folder, lambda f: report(0.04 + 0.93 * f))
+                    res = {"encoder": "ffv1"}
+                else:
+                    res = assemble_first_cut(str(source), str(work), cut_list,
+                                             enhance_audio=body.enhance_voice or body.clean_voice,
+                                             progress_callback=progress, encoder=enc, **extra)
             except ValueError as exc:
                 raise JobError(str(exc))
             except subprocess.CalledProcessError:
@@ -148,10 +220,10 @@ def build(app: FastAPI) -> APIRouter:
             if srt_text is not None:
                 out.with_suffix(".srt").write_text(srt_text, encoding="utf-8")
             export_id = studio.new_id()
-            rel = out.relative_to(studio.paths.exports).as_posix()
+            rel = made_here[export_id] = out.relative_to(studio.paths.exports).as_posix()
             with studio.lock:
-                current = studio.meta if studio.active_id == pid else (studio._read_meta(pid) or {})
-                studio.set_project_meta(pid, exports={**(current.get("exports") or {}), export_id: rel})
+                held = studio.meta if studio.active_id == pid else (studio._read_meta(pid) or {})
+                studio.set_project_meta(pid, exports={**(held.get("exports") or {}), export_id: rel})
             outputs, errors = [], []
             for index, option in enumerate(selected):
                 key = option["key"]
@@ -172,8 +244,9 @@ def build(app: FastAPI) -> APIRouter:
                     extra_id = studio.new_id()
                     extra_rel = path.relative_to(studio.paths.exports.resolve()).as_posix()
                     with studio.lock:
-                        current = studio.meta if studio.active_id == pid else (studio._read_meta(pid) or {})
-                        studio.set_project_meta(pid, exports={**(current.get("exports") or {}), extra_id: extra_rel})
+                        made_here[extra_id] = extra_rel
+                        held = studio.meta if studio.active_id == pid else (studio._read_meta(pid) or {})
+                        studio.set_project_meta(pid, exports={**(held.get("exports") or {}), extra_id: extra_rel})
                     outputs.append(dict(key=key, export_id=extra_id, filename=path.name))
                 except JobError as exc:
                     errors.append(dict(key=key, message=str(exc)))
@@ -182,11 +255,13 @@ def build(app: FastAPI) -> APIRouter:
             info = files.probe(out)
             return {"outputs": outputs, "option_errors": errors,
                     "export_id": export_id, "filename": out.name, "duration": round(info["duration"], 3),
-                    "encoder": res.get("encoder", enc.name), "has_srt": srt_text is not None}
+                    "encoder": res.get("encoder") or enc.name, "lossless": body.lossless, "has_srt": srt_text is not None}
 
         job_id = jobs.start_exclusive("export", run)
         if job_id is None:
             raise HTTPException(409, "An export is already running")
+        current.clear()
+        current.update(job_id=job_id, project_id=pid, name=name)
         return {"job_id": job_id}
 
     @r.get("/exports/{export_id:path}/file")

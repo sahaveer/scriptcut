@@ -24,19 +24,23 @@ from typing import Any, Callable, Dict, List, Optional
 
 from scriptcut import project_format
 from scriptcut.config import Paths
+from scriptcut.engine import framing
 
 ID_RE = re.compile(r"^[a-f0-9]{32}$")
 UNDO_LIMIT = 100
 
-# Fields an edit may change. Undo / redo restore only these, never the media.
+# Fields an edit may change. Undo / redo restore only these. An added clip is an edit: the joined preview
+# (video_path), the length and the clip list go back together. Attaching a video is not (replace_media).
 MODEL_EDIT_FIELDS = (
     "words", "silences", "timeline_order", "cut_edges", "caption_style", "caption_cues",
     "caption_emphasis_groups", "tail_padding_sec", "lead_in_sec", "sentence_gap_sec",
     "intra_sentence_clamp_sec", "active_pacing_profile",
     "caption_transcript_words", "caption_seam_word_ids", "caption_word_entries", "caption_style_fields",
+    "width", "height", "raw_duration", "video_path",
 )
-META_EDIT_FIELDS = ("suggestions", "captions_enabled", "pacing")
+META_EDIT_FIELDS = ("suggestions", "captions_enabled", "pacing", "frame_shape", "frame_position", "clips", "duration")
 PACING_LEVELS = ("tight", "natural", "relaxed")
+FRAME_SHAPES = {"9:16": (9, 16), "16:9": (16, 9), "1:1": (1, 1)}
 CAPTION_PRESETS = ("bold_pop", "clean", "neon", "bilingual")
 
 log = logging.getLogger("scriptcut.state")
@@ -231,7 +235,8 @@ class Studio:
             doc = self._read_doc(pid)
             if doc is None:
                 raise NotFound(pid)
-            media = self.media_file(str(doc["media"].get("media_id") or ""))
+            clips = doc["meta"].get("clips") or {}
+            media = self.media_file(str(clips.get("preview") or doc["media"].get("media_id") or ""))
             try:
                 model, meta, sections, layout = project_format.from_document(doc, media)
             except (KeyError, TypeError, ValueError) as exc:
@@ -432,6 +437,8 @@ class Studio:
         return snap
 
     def _restore(self, snap: Dict[str, Any]) -> None:
+        if snap["video_path"] != self.active.video_path:
+            self.active.audio_envelope, self.active._envelope_tried = None, False
         for f in MODEL_EDIT_FIELDS:
             setattr(self.active, f, copy.deepcopy(snap[f]))
         for f in META_EDIT_FIELDS:
@@ -504,7 +511,8 @@ class Studio:
         with self.lock:
             self._check(revision)
             model = self.active
-            old = {k: getattr(model, k) for k in ("video_path", "width", "height", "fps", "raw_duration")}
+            old = {k: getattr(model, k) for k in ("video_path", "width", "height", "fps", "raw_duration", "orig_width",
+                                               "orig_height")}
             old_meta = dict(self.meta)
             try:
                 if metadata:
@@ -512,6 +520,7 @@ class Studio:
                     model.width, model.height = int(metadata["width"]), int(metadata["height"])
                     model.fps = float(metadata["fps"])
                     model.raw_duration = float(metadata["duration"])
+                    model.orig_width, model.orig_height = model.width, model.height
                     model.audio_envelope = None
                 else:
                     model.relink_media(str(path))
@@ -523,6 +532,9 @@ class Studio:
                                  duration=round(float(model.raw_duration), 3))
                 new_revision = uuid.uuid4().hex
                 self._save(new_revision)
+                for snap in self._undo + self._redo:  # undo goes back to earlier edits of the new media
+                    snap.update({k: getattr(model, k) for k in ("video_path", "width", "height", "raw_duration")})
+                    snap["meta:duration"] = self.meta["duration"]
             except Exception:
                 for k, v in old.items():
                     setattr(model, k, v)
@@ -548,12 +560,48 @@ class Studio:
             if doc is not None:  # every other section is written back exactly as read
                 project_format.write_atomic(self.project_path(pid), project_format.update_meta(doc, values))
 
+    # ---------- clips and frame ----------
+    def clip_list(self) -> List[Dict[str, Any]]:
+        """The recordings of the open project in timeline order, each with its upright picture size."""
+        model = self.require_active()
+        clips = self.meta.get("clips")
+        if clips:
+            return clips["items"]
+        return [{"media_id": self.meta.get("media_id"), "name": self.meta.get("name") or model.project_name,
+                 "start": 0.0, "duration": float(model.raw_duration),
+                 "width": int(model.orig_width or 0), "height": int(model.orig_height or 0)}]
+
+    def frame(self) -> Dict[str, Any]:
+        """Frame shape, position and the part of the preview file that each clip shows."""
+        clips, shape = self.clip_list(), self.meta.get("frame_shape") or "original"
+        canvas = self.frame_canvas()
+        position = self.frame_position
+        size = (self.meta.get("clips") or {}).get("size") or (clips[0]["width"], clips[0]["height"])
+        parts = []
+        for c in clips:
+            part = {"start": c["start"], "crop": framing.preview_crop(c, size, canvas, position)}
+            if framing.crop_rect(c["width"], c["height"], *canvas):  # both ends, so the page can show a drag
+                part["range"] = [framing.preview_crop(c, size, canvas, end) for end in (0, 1)]
+            parts.append(part)
+        return {"shape": shape, "position": position, "clips": parts, "movable": any("range" in p for p in parts)}
+
+    @property
+    def frame_position(self) -> float:
+        held = self.meta.get("frame_position")
+        return 0.5 if held is None else float(held)
+
+    def frame_canvas(self) -> tuple:
+        """The size every clip is cropped to: the chosen shape, else the first clip as recorded."""
+        first, shape = self.clip_list()[0], self.meta.get("frame_shape")
+        size = (first["width"], first["height"])
+        return framing.output_size(*size, *FRAME_SHAPES[shape]) if shape in FRAME_SHAPES else size
+
     # ---------- response ----------
     def response(self) -> Dict[str, Any]:
         model = self.require_active()
         meta = self.meta
         kind = meta.get("kind", "video")
-        media_id = meta.get("proxy_id") or meta.get("media_id")
+        media_id = (meta.get("clips") or {}).get("preview") or meta.get("proxy_id") or meta.get("media_id")
         keeps = model.compute_keep_segments()
         summary = model.get_summary()
         captions_doc = project_format.captions_document(model, keeps)
@@ -579,6 +627,8 @@ class Studio:
             },
             "pacing": meta.get("pacing") or "natural",
             "canvas": {"width": model.width, "height": model.height, "fps": model.fps},
+            "frame": self.frame() if kind == "video" else None,
+            "clips": [{k: c[k] for k in ("name", "start", "duration")} for c in self.clip_list()],
             "media": {
                 "kind": kind,
                 "url": f"/api/media/{media_id}" if media_id else None,

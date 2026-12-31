@@ -61,6 +61,7 @@ def display_name(name: str) -> str:
 def probe(path: Path) -> Dict[str, Any]:
     cmd = ["ffprobe", "-v", "error", "-show_entries",
            "stream=codec_type,codec_name,width,height,r_frame_rate,avg_frame_rate,duration:"
+           "stream_side_data=rotation:stream_tags=rotate:"
            "stream_disposition=attached_pic:format=duration",
            "-of", "json", str(path)]
     res = subprocess.run(cmd, capture_output=True, text=True)
@@ -83,12 +84,18 @@ def probe(path: Path) -> Dict[str, Any]:
     fps = rate(video.get("avg_frame_rate")) if video else 0.0
     if video and (fps <= 0 or fps > 240):
         fps = rate(video.get("r_frame_rate"))
+    width, height = (int(video.get("width") or 0), int(video.get("height") or 0)) if video else (0, 0)
+    if video:  # phones store upright video on its side with a turn mark; FFmpeg and browsers show it upright
+        turns = [d["rotation"] for d in video.get("side_data_list") or [] if d.get("rotation") not in (None, "")]
+        turn = float(turns[0] if turns else (video.get("tags") or {}).get("rotate") or 0)
+        if round(abs(turn)) % 180 == 90:
+            width, height = height, width
     return {
         "has_video": video is not None,
         "has_audio": audio is not None,
         "duration": duration,
-        "width": int(video.get("width") or 0) if video else 0,
-        "height": int(video.get("height") or 0) if video else 0,
+        "width": width,
+        "height": height,
         "fps": round(fps, 3) if fps else 30.0,
         "vcodec": video.get("codec_name") if video else None,
         "acodec": audio.get("codec_name") if audio else None,

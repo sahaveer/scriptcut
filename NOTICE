@@ -6,6 +6,7 @@ This product is licensed under the Apache License, Version 2.0 (see LICENSE).
 Third-party components downloaded at first run (not included in this repository):
 - FFmpeg (LGPL 2.1+ build from github.com/BtbN/FFmpeg-Builds). Source: https://ffmpeg.org
 - Whisper large-v3-turbo converted for CTranslate2 (MIT), via faster-whisper (MIT).
+- DeepFilterNet 0.5.6 (MIT or Apache-2.0, github.com/Rikorose/DeepFilterNet), only when you install Clean voice.
 - Python embeddable package (PSF License) and the Python packages in requirements.txt (from PyPI,
   each under its own licence).
 

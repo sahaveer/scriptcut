@@ -144,8 +144,8 @@ def run_export(c, body, **payload):
 def test_export_without_options_unchanged(option_app):
     c, _, body = option_app([])
     res = run_export(c, body)
-    assert set(res) == {"export_id", "filename", "duration", "encoder", "has_srt", "outputs", "option_errors"}
-    assert res["outputs"] == [] and res["option_errors"] == []
+    assert set(res) == {"export_id", "filename", "duration", "encoder", "has_srt", "outputs", "option_errors", "lossless"}
+    assert res["outputs"] == [] and res["option_errors"] == [] and res["lossless"] is False
 
 
 def test_export_option_output_registered_and_downloadable(option_app):
