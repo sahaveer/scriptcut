@@ -410,7 +410,7 @@ def run(p, size, viewport, phone):
             page.wait_for_timeout(600)
         assert edited(page) == before
         return "both work; two Undos return to the earlier edit"
-    check(size, S, "Restore all + Cut silences", restore_and_silences)
+    check(size, S, "Restore all + Cut silences and retakes", restore_and_silences)
 
     def pause_chip():
         chips = page.locator("button.pause")

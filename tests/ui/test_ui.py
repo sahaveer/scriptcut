@@ -82,7 +82,7 @@ def open_page(browser, server, viewport):
 
 def hide_save_path(page):
     """The pictures are public: no folder names from the PC that made them."""
-    page.evaluate("() => { const e = document.querySelector('.save-path'); if (e) e.textContent = 'D:\\\\Videos\\\\Finished'; }")
+    page.evaluate("() => { const e = document.querySelector('.save-path'); if (e) e.textContent = 'Videos\\\\Finished'; }")
 
 
 def no_horizontal_scroll(page):
@@ -224,7 +224,7 @@ def test_desktop_video_flow(browser, server):
     page.get_by_role("radio", name="All words").click()
     assert page.locator(".w.is-cut").first.is_visible()
 
-    # Restore all asks first; Cut silences cuts the long pauses again
+    # Restore all asks first; the one clean-up button cuts long pauses and retakes
     page.once("dialog", lambda d: d.dismiss())
     page.click("#restore-all")
     assert time_saved(page) == now
@@ -234,7 +234,10 @@ def test_desktop_video_flow(browser, server):
     assert page.is_disabled("#restore-all")
     page.click("#cut-silences")
     page.wait_for_function("() => document.querySelectorAll('.pause.is-cut').length > 0")
-    assert page.locator(".w.is-cut").count() == 0
+    assert page.locator(".w.is-cut").count() > 0                       # the repeated take goes too
+    assert page.is_disabled(".sug-toggle")                             # so it is no longer suggested
+    page.click("text=Undo")                                            # one step for all of it
+    page.wait_for_function("() => !document.querySelector('.w.is-cut, .pause.is-cut')")
     assert "Words cut 0 /" in page.inner_text("#statusbar")
 
     # suggestions

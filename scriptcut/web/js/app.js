@@ -10,7 +10,6 @@ import { renderProgress, runFirstCut } from "./step_progress.js";
 import { renderReview } from "./step_review.js";
 import { renderExport } from "./step_export.js";
 import { refreshExport } from "./export_bar.js";
-import { setupPhone } from "./phone.js";
 
 let STEPS = [["add", "Add"], ["progress", "AI first cut"], ["review", "Review"], ["export", "Export"]];
 const main = document.getElementById("app");
@@ -200,10 +199,7 @@ async function boot() {
     clear(main).append(h("section", { class: "card" }, h("h1", { text: "ScriptCut can't start" }), h("p", { class: "lead", text: err.message })));
     return;
   }
-  try { state.phone = (await api.get("/api/session")).phone; } catch { /* the PC layout is a safe default */ }
-  const phoneButton = document.getElementById("phone-btn");
-  phoneButton.hidden = state.phone;
-  setupPhone(phoneButton, document.getElementById("phone-panel"));
+  try { state.remote = (await api.get("/api/session")).remote; } catch { /* the PC layout is a safe default */ }
   try {
     const {steps, notices} = await loadExtensions();
     STEPS = orderedSteps(STEPS, steps, notices);
@@ -215,10 +211,10 @@ async function boot() {
   if (!status.ready) {
     state.step = main.dataset.view = "setup";
     paintStepper();
-    renderSetup(main, status, () => { modelButton.hidden = state.phone; state.step = "add"; go("add"); });
+    renderSetup(main, status, () => { modelButton.hidden = state.remote; state.step = "add"; go("add"); });
     return;
   }
-  modelButton.hidden = state.phone;  // models are managed on the PC
+  modelButton.hidden = state.remote;  // models are managed on the PC
   refreshExport();
   try {
     const current = await api.get("/api/project?if_open=1");

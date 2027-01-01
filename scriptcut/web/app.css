@@ -293,7 +293,7 @@ main[data-view="review"] { flex: 1 1 auto; max-width: none; min-height: 0; paddi
 .preview-pane .frame[data-shape="tall"] { width: auto; height: auto; align-self: center; }
 .preview-pane .frame:not([data-shape="tall"]) { flex: 0 1 auto; margin-block: auto; }
 .preview-pane > :not(.player) { flex: none; }
-.phone-export { display: none; }
+.narrow-export { display: none; }
 .frame { position: relative; background: #000; border-radius: var(--radius-lg); overflow: hidden; display: grid; place-items: center; aspect-ratio: 9 / 16; max-height: clamp(280px, calc(100vh - 480px), 640px); min-height: 200px; margin: 0 auto; width: 100%; }
 .frame[data-shape="wide"] { aspect-ratio: 16 / 9; max-height: none; }
 .frame[data-shape="square"] { aspect-ratio: 1 / 1; }
@@ -351,19 +351,6 @@ main[data-view="review"] { flex: 1 1 auto; max-width: none; min-height: 0; paddi
 .export-bar .progress { flex: 1 1 120px; min-width: 60px; }
 .export-bar .export-bar-text:not(:has(+ .progress)) { margin-right: auto; }
 
-/* ---------- phone editing ---------- */
-.phone-panel { display: grid; gap: 12px; }
-.phone-panel h2 { margin: 0; }
-.phone-panel .btn { margin-top: 0; }
-.phone-actions { display: flex; gap: 8px; }
-.help dl.phone-facts { grid-template-columns: 72px 1fr; margin: 0; }
-.help .phone-value { color: var(--text); font-weight: 650; font-variant-numeric: tabular-nums; user-select: all; overflow-wrap: anywhere; }
-.help .phone-code { color: var(--amber); font-size: 24px; letter-spacing: .04em; }
-.code-input {
-  width: 100%; min-height: 52px; padding: 8px 14px; border: 1px solid var(--line); border-radius: var(--radius);
-  background: var(--bg); color: var(--text); font: 650 24px/1.2 inherit; font-family: inherit; letter-spacing: .08em; font-variant-numeric: tabular-nums;
-}
-
 /* ---------- help / toast ---------- */
 .help {
   position: fixed; right: 20px; top: 70px; z-index: 30; width: min(360px, calc(100vw - 32px));
@@ -399,7 +386,7 @@ kbd { font: inherit; font-size: 14px; padding: 2px 7px; border: 1px solid #47556
   .frame-row { order: 5; margin: 0 12px 12px; }
   .captions-row { order: 5; margin: 0 12px; }
   .notice { order: 6; margin: 12px 12px 0; }
-  .preview-pane > .phone-export { order: 7; display: inline-flex; margin: 12px; }
+  .preview-pane > .narrow-export { order: 7; display: inline-flex; margin: 12px; }
   .preview-pane .frame { flex: none; }
   .preview-pane .frame[data-shape="tall"] { height: 42vh; height: 42dvh; }
   main[data-view="review"] { flex: none; }
@@ -419,7 +406,6 @@ kbd { font: inherit; font-size: 14px; padding: 2px 7px; border: 1px solid #47556
   :is(.step, .rail-item) { flex-direction: column; justify-content: center; gap: 3px; min-height: 48px; padding: 5px 2px; font-size: 12px; line-height: 1.2; text-align: center; }
   .export-bar { position: sticky; bottom: 0; z-index: 15; flex-wrap: wrap; padding: 8px 12px; }
   .export-bar-text { flex: 1 1 100%; }
-  #phone-btn { display: none; }
   .seg { padding-inline: 10px; }
   .statusbar { justify-content: space-between; padding: 8px 12px; gap: 4px 12px; }
   .statusbar .clips { display: none; }

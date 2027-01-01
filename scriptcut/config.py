@@ -186,11 +186,11 @@ def voice_cleaner(tools: Optional[Path] = None) -> Optional[Path]:
     exe = (tools or paths().tools) / "deepfilter" / "deep-filter.exe"
     if exe.is_file():
         return exe
-    release = load_setup_manifest()["voice"]["files"][0]
-    for name in ("deep-filter", release["name"]):
-        found = shutil.which(name)
-        if found and Path(found).stat().st_size == release["size"]:
-            return Path(found)
+    for release in load_setup_manifest().get("voice", {}).get("files", []):
+        for name in ("deep-filter", release["name"]):
+            found = shutil.which(name)
+            if found and Path(found).stat().st_size == release["size"]:
+                return Path(found)
     return None
 
 

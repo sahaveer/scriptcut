@@ -66,25 +66,13 @@ Under the preview you can also:
 - Choose where exports are saved with **Save to** on the Export screen. ScriptCut remembers the folder.
 - You can open another project while an export runs. A bar at the bottom shows how far it is.
 
-### Edit on your phone
-
-ScriptCut can open on your phone through your own [Tailscale](https://tailscale.com) account. Tailscale is a separate app
-with its own terms; ScriptCut gives no connection of its own.
-
-1. Install Tailscale on your PC and your phone, and sign in to the same account on both.
-2. In ScriptCut on the PC, choose **Phone**, then **Turn on**. If Windows asks about the network, choose Allow.
-3. Open the address on your phone and type the code.
-
-Phone editing is off each time ScriptCut starts. Keep the PC on while you use it.
-
 Keep the black ScriptCut window open while you work. Closing it stops the app.
 
 ## Privacy
 
 Everything runs on your PC. Your recordings, transcripts and exports never leave it. ScriptCut
 listens only on `127.0.0.1`, so other devices on your network cannot reach it, and each start
-uses a new access token. The one exception is phone editing, which you turn on yourself: ScriptCut then also listens on
-your PC's Tailscale address, and a phone must type an 8-digit code first. Ten wrong codes turn it off.
+uses a new access token.
 
 The packaged ScriptCut (installer or ZIP) sends your email address when you sign in. When it starts, it sends your sign-in
 token, the app version and a random ID for your PC. This shows the developer who uses the app. Running

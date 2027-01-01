@@ -102,8 +102,8 @@ export function renderExport(root, { onBack, onProjects }) {
     if (action === "choose" || usual.hidden) change.focus();
   }
 
-  // The folder is on this PC, so a phone does not show it.
-  if (!state.phone) api.get("/api/export/folder").then(showFolder).catch(() => {});
+  // The folder is on this PC, so another device does not show it.
+  if (!state.remote) api.get("/api/export/folder").then(showFolder).catch(() => {});
 
   let asked = 0;
   async function checkSpace() {
@@ -119,9 +119,9 @@ export function renderExport(root, { onBack, onProjects }) {
   }
 
   function offerCleanVoice(size) {
-    const status = h("p", { class: "muted", "aria-live": "polite", text: state.phone ? "Install it from ScriptCut on your PC." : `For echo, fan or street noise. ${Math.round(size / 1024 ** 2)} MB, one time` });
+    const status = h("p", { class: "muted", "aria-live": "polite", text: state.remote ? "Install it from ScriptCut on your PC." : `For echo, fan or street noise. ${Math.round(size / 1024 ** 2)} MB, one time` });
     const install = button("Install", { icon: "download", title: "Install Clean voice" });
-    install.hidden = !!state.phone;
+    install.hidden = !!state.remote;
     install.addEventListener("click", async () => {
       install.disabled = true;
       try {

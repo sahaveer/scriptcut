@@ -26,9 +26,9 @@ export async function dismissExport() {
   await api.post("/api/export/current/dismiss").catch(() => {});
 }
 
-// What to do with a finished file: open its folder on the PC, download it on the phone.
+// What to do with a finished file: open its folder on the PC, download it on another device.
 export function fileAction(result, kind = "secondary") {
-  if (state.phone) return h("a", { class: `btn btn-${kind}`, href: `/api/exports/${result.export_id}/file`, download: result.filename, icon: "download" }, "Download");
+  if (state.remote) return h("a", { class: `btn btn-${kind}`, href: `/api/exports/${result.export_id}/file`, download: result.filename, icon: "download" }, "Download");
   return button("Open folder", { kind, icon: "folder",
     onclick: () => api.post(`/api/exports/${result.export_id}/reveal`).catch((e) => toast(e.message, "error")) });
 }

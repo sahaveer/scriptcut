@@ -45,6 +45,7 @@ class _Staging:
         self.gate: Optional[Dict[str, Any]] = None
         self.review_tools: List[Dict[str, Any]] = []
         self.export_voice: Optional[Callable[[Studio], Optional[str]]] = None
+        self.remote_access: Optional[Callable[[FastAPI], Any]] = None
 
 
 class Host:
@@ -109,6 +110,13 @@ class Host:
         if not callable(choose):
             raise ValueError("an export voice needs a callable")
         self._staging.export_voice = choose
+
+    def set_remote_access(self, build: Callable[[FastAPI], Any]) -> None:
+        """Let another device use the app over the extension's own listener. build(app) returns an object with
+        owns(scope, host), knows(cookie_header) and async answer(scope, known, receive, send), see security.py."""
+        if not callable(build):
+            raise ValueError("remote access needs a callable")
+        self._staging.remote_access = build
 
     def set_gate(self, module_url: str, is_open: Callable[[], bool]) -> None:
         """Show a screen before the editor. Until `is_open` returns true, the server answers only this
@@ -204,6 +212,8 @@ def _check_conflicts(registry: dict, ext_id: str, staging: _Staging) -> None:
         raise ValueError("a caption renderer is already set")
     if staging.export_voice and registry["export_voice"]:
         raise ValueError("an export voice is already set")
+    if staging.remote_access and registry["remote_access"]:
+        raise ValueError("remote access is already set")
     if staging.gate and registry["gate"]:
         raise ValueError("a gate is already set")
 
@@ -223,6 +233,8 @@ def _commit(app: FastAPI, registry: dict, ext_id: str, staging: _Staging) -> Non
     registry["review_tools"].extend(staging.review_tools)
     if staging.export_voice:
         registry["export_voice"] = staging.export_voice
+    if staging.remote_access:
+        registry["remote_access"] = staging.remote_access(app)
     forward = getattr(app.state.studio, "register_section_handler", None)
     for name, (on_load, on_save) in staging.section_handlers.items():
         registry["section_handlers"][name] = {"extension": ext_id, "on_load": on_load, "on_save": on_save}
@@ -254,7 +266,7 @@ def load_extensions(app: FastAPI, entries: Optional[list] = None) -> List[dict]:
     """Load extensions into `app`; returns the notices. Real discovery when `entries` is None."""
     registry: Dict[str, Any] = {"steps": [], "export_options": [], "caption_renderer": None,
                                 "notices": [], "section_handlers": {}, "ids": set(), "gate": None,
-                                "review_tools": [], "export_voice": None}
+                                "review_tools": [], "export_voice": None, "remote_access": None}
     app.state.extensions = registry
     if entries is None:
         _prepend_once(app.state.paths.extensions)

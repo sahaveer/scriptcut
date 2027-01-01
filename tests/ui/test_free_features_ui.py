@@ -1,18 +1,17 @@
-"""Frame shape, several clips, export choices, the export bar and phone editing in a real browser.
+"""Frame shape, several clips, export choices, and the export bar in a real browser.
 The server runs in this process with fixed words instead of the speech model, so this is quick."""
-import re
 import threading
 import time
 
 import pytest
 
 from scriptcut import config
-from scriptcut.server import phone, routes_media
+from scriptcut.server import routes_media
 from scriptcut.server.app import create_app
 from scriptcut.setup import tools
 from tests.server.conftest import TOKEN
 from tests.server.test_free_features import WORDS, media  # noqa: F401  (fixture)
-from tests.ui.test_ui import DESKTOP, PHONE, SHOTS, browser, hide_save_path, no_horizontal_scroll, open_page, small_buttons  # noqa: F401
+from tests.ui.test_ui import DESKTOP, SHOTS, browser, hide_save_path, no_horizontal_scroll, open_page  # noqa: F401
 
 
 @pytest.fixture(scope="module")
@@ -30,7 +29,6 @@ def server(tmp_path_factory, media):  # noqa: F811
                                               "extensions"))).ensure()
     patch = pytest.MonkeyPatch()
     patch.setattr(routes_media, "transcriber", lambda models=None: Heard())
-    patch.setattr(phone, "tailscale_address", lambda: "127.0.0.2")
     real = tools.status
     patch.setattr(tools, "status", lambda **k: {**real(**k), "ready": True})
     sock = bind_free_port(8630)
@@ -43,7 +41,6 @@ def server(tmp_path_factory, media):  # noqa: F811
         time.sleep(0.05)
     base = f"http://127.0.0.1:{port}"
     yield {"url": f"{base}/?t={TOKEN}", "base": base, "media": media, "app": app}
-    app.state.phone.stop()
     srv.should_exit = True
     patch.undo()
 
@@ -147,53 +144,4 @@ def test_export_works_without_the_clean_voice_status(browser, server):  # noqa: 
     page.wait_for_selector("#export-go:not([disabled])")
     assert not page.is_visible("text=Clean voice")
     assert not errors, errors
-    page.context.close()
-
-
-def test_phone_editing(browser, server):  # noqa: F811
-    page, errors = open_page(browser, server, DESKTOP)
-    page.click("#phone-btn")
-    page.click("#phone-panel >> text=Turn on")
-    page.wait_for_selector(".phone-code")
-    address, code = page.locator(".phone-value").all_inner_texts()
-    page.screenshot(path=str(SHOTS / "desktop-6-phone.png"))
-
-    ctx = browser.new_context(viewport=PHONE, has_touch=True)
-    mobile = ctx.new_page()
-    problems = []
-    mobile.on("pageerror", lambda e: problems.append(str(e)))
-    for _ in range(30):
-        try:
-            mobile.goto(address)
-            break
-        except Exception:
-            time.sleep(0.2)
-    mobile.screenshot(path=str(SHOTS / "phone-6-code.png"))
-    assert no_horizontal_scroll(mobile)
-    mobile.fill("#code", "123")
-    mobile.click("text=Continue")
-    mobile.wait_for_selector("text=That code is not right")
-    mobile.fill("#code", code)
-    mobile.click("text=Continue")
-    mobile.wait_for_selector(".review, .dropzone")
-    if mobile.query_selector(".review") is None:
-        mobile.set_input_files("#file-input", str(server["media"] / "wide.mp4"))
-        mobile.wait_for_selector(".review", timeout=60_000)
-    assert mobile.locator("#phone-btn").is_hidden() and mobile.locator("#speech-model-btn").is_hidden()
-    assert no_horizontal_scroll(mobile) and small_buttons(mobile) == [], small_buttons(mobile)
-    mobile.screenshot(path=str(SHOTS / "phone-3b-frame.png"), full_page=True)
-    mobile.get_by_role("button", name="Continue to export").click()
-    mobile.wait_for_selector("#export-go:not([disabled])")
-    mobile.wait_for_selector("text=Install it from ScriptCut on your PC")
-    assert small_buttons(mobile) == [], small_buttons(mobile)
-    mobile.click("#export-go")
-    mobile.get_by_role("link", name=re.compile("Download")).wait_for(timeout=60_000)
-    assert mobile.get_by_role("button", name="Open folder").count() == 0
-    assert no_horizontal_scroll(mobile)
-    mobile.screenshot(path=str(SHOTS / "phone-4a-export-done.png"), full_page=True)
-    page.click("#phone-panel >> text=Turn off")
-    page.wait_for_selector("#phone-panel >> text=Turn on")
-    assert mobile.evaluate("fetch('/api/projects').then(r => r.status, () => 0)") in (0, 400)
-    assert not problems and not errors, (problems, errors)
-    ctx.close()
     page.context.close()

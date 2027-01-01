@@ -14,7 +14,6 @@ from scriptcut import __version__
 from scriptcut.config import Paths
 from scriptcut.extensions import GateMiddleware, load_extensions
 from scriptcut.server.security import SecurityMiddleware, cookie_name, token_matches
-from scriptcut.server.phone import PhoneAccess
 
 WEB = Path(__file__).resolve().parent.parent / "web"
 VERSIONED = re.compile(r"/v/[0-9a-f]+(/(?:js/|ext/|app[.]css$).*)")
@@ -39,7 +38,6 @@ def create_app(paths: Paths, token: str, port: int, extension_entries: Optional[
     app.state.paths = paths
     app.state.token = token
     app.state.port = port
-    app.state.phone = PhoneAccess(app)
 
     api = APIRouter(prefix="/api")
 
@@ -47,6 +45,11 @@ def create_app(paths: Paths, token: str, port: int, extension_entries: Optional[
     @api.post("/health")
     def health():
         return {"ok": True, "version": __version__}
+
+    @api.get("/session")
+    def session(request: Request):
+        """Tells the page whether it runs on another device, where Explorer and setup are not offered."""
+        return {"remote": bool(request.scope.get("scriptcut_remote"))}
 
     app.include_router(api)
     for router in _feature_routers(app):
@@ -71,7 +74,7 @@ def create_app(paths: Paths, token: str, port: int, extension_entries: Optional[
     app.mount("/", StaticFiles(directory=WEB, html=False), name="web")
     if app.state.extensions["gate"]:
         app.add_middleware(GateMiddleware, gate=app.state.extensions["gate"])
-    app.add_middleware(SecurityMiddleware, token=token, port=port, phone=app.state.phone)
+    app.add_middleware(SecurityMiddleware, token=token, port=port, remote=app.state.extensions["remote_access"])
     # Added last, so it runs first and every check sees the real path.
     app.add_middleware(VersionedFiles)
     return app
@@ -81,7 +84,7 @@ def _feature_routers(app: FastAPI):
     """Routers added by later tasks. Each module exposes build(app) -> APIRouter."""
     import importlib
     routers = []
-    for name in ("routes_projects", "routes_setup", "routes_media", "routes_edit", "routes_export", "phone"):
+    for name in ("routes_projects", "routes_setup", "routes_media", "routes_edit", "routes_export"):
         try:
             module = importlib.import_module(f"scriptcut.server.{name}")
         except ModuleNotFoundError as exc:

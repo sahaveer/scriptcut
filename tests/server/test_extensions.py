@@ -238,3 +238,38 @@ def test_review_tools_and_export_voice(make_app_with):
 def test_review_tools_must_be_the_extensions_own(make_app_with):
     reg = make_app_with([Entry("demo", lambda host: host.add_review_tools("/ext/other/tools.js"))]).get("/api/extensions").json()
     assert reg["review_tools"] == [] and reg["notices"]
+
+
+def test_remote_access_is_checked_before_the_editor(make_app_with):
+    """Another device is let in only by the extension, and what acts on the PC stays on the PC."""
+    from fastapi.testclient import TestClient
+    there = "http://100.90.1.2:8600"
+
+    class Access:
+        def owns(self, scope, host):
+            return host == "100.90.1.2:8600"
+
+        def knows(self, cookies):
+            return "pass=yes" in cookies
+
+        async def answer(self, scope, known, receive, send):
+            return False
+
+    c = make_app_with([Entry("demo", lambda host: host.set_remote_access(lambda app: Access()))])
+    assert c.get("/api/session").json() == {"remote": False}
+    with TestClient(c.app, base_url=there, headers={"Origin": there}) as other:
+        assert other.get("/api/projects").status_code == 401
+        other.cookies.set("pass", "yes")
+        assert other.get("/api/projects").status_code == 200
+        assert other.get("/api/session").json() == {"remote": True}
+        assert other.get("/api/export/folder").status_code == 403
+        assert other.post("/api/export/folder/choose").status_code == 403
+        assert other.post("/api/setup/install", json={"components": ["voice"]}).status_code == 403
+        assert other.post(f"/api/exports/{'9' * 32}/reveal").status_code == 403
+        assert other.post("/api/undo", json={"revision": "x"}, headers={"Origin": BASE}).status_code == 403
+
+
+def test_without_remote_access_other_hosts_are_refused(app):
+    from fastapi.testclient import TestClient
+    with TestClient(app, base_url="http://100.90.1.2:8600") as other:
+        assert other.get("/").status_code == 400

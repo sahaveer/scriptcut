@@ -218,3 +218,20 @@ def test_srt_never_1000_ms(tmp_path):
     srt = m.export_srt_content()
     assert ",1000" not in srt
     assert "01:02:04,000 -->" in srt
+
+
+def test_clean_cuts_silences_and_retakes_in_one_step(client, app, monkeypatch):
+    from tests.server import helpers
+    words = [{**w, "word": "edit"} if w["id"] == 4 else w for w in helpers.WORDS]
+    monkeypatch.setattr(helpers, "WORDS", words)
+    body = client.post(f"/api/projects/{make_project(app.state.studio)}/open").json()
+    after = post(client, "/api/edit/clean", body).json()
+    assert [k for k, v in flags(after).items() if v] == [1, 2, 3, 4]      # the earlier take goes, the last one stays
+    assert after["cleaned"]["words"] == 4 and after["cleaned"]["silences"] >= 1
+    assert after["suggestions"] == []                                     # nothing left to suggest for cut words
+    undone = post(client, "/api/undo", after).json()
+    assert flags(undone) == flags(body) and pause_flags(undone) == pause_flags(body)
+    assert undone["suggestions"] == body["suggestions"]
+    assert client.post("/api/undo", json={"revision": undone["revision"]}).status_code == 409   # it was one step
+    again = post(client, "/api/edit/clean", post(client, "/api/edit/clean", undone).json()).json()
+    assert again["cleaned"] == {"words": 0, "silences": 0}

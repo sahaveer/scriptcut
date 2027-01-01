@@ -13,7 +13,7 @@ const PRESETS = [["bold_pop", "Bold Pop"], ["clean", "Clean"], ["neon", "Neon"],
 
 const SHAPES = [["original", "Original"], ["9:16", "9:16"], ["16:9", "16:9"], ["1:1", "1:1"]];
 
-const LONG_PAUSE = 0.75;  // seconds: "Cut silences" keeps normal gaps
+const LONG_PAUSE = 0.75;  // seconds: shorter gaps are normal speech
 let keptOnly = false;      // a display choice, kept while the app is open
 
 export function renderReview(root, { onExport }) {
@@ -41,15 +41,15 @@ export function renderReview(root, { onExport }) {
     transcript.setKeptOnly(keptOnly);
   }
 
-  const silences = button("Cut silences", { icon: "scissors", title: "Cut pauses longer than 0.7 s. Normal gaps stay.", id: "cut-silences" });
+  const silences = button("Cut silences and retakes", { icon: "scissors", id: "cut-silences",
+    title: "Cuts pauses longer than 0.7 s, repeated takes and false starts. You can bring any of them back" });
   const restoreAll = button("Restore all", { icon: "restore", title: "Bring back every word and pause", id: "restore-all" });
   silences.addEventListener("click", async () => {
-    const cuts = (p) => p.pauses.filter((x) => x.is_deleted).length;
-    const before = cuts(state.project);
-    const p = await edit("/api/edit/cut_pauses", { min_sec: LONG_PAUSE });
+    const p = await edit("/api/edit/clean", { min_sec: LONG_PAUSE });
     if (!p) return;
-    const n = cuts(p) - before;
-    toast(n > 0 ? `Cut ${n} ${n === 1 ? "silence" : "silences"}` : "No long silences left to cut");
+    const { words, silences: gaps } = p.cleaned;
+    const count = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
+    toast(words || gaps ? `Cut ${count(gaps, "silence")} and ${count(words, "word")}` : "No long silences or retakes left to cut");
   });
   restoreAll.addEventListener("click", () => {
     if (confirm("Bring back every word, pause and repeated take?")) edit("/api/edit/restore_all").then((p) => p && toast("Everything is back"));
@@ -102,7 +102,7 @@ export function renderReview(root, { onExport }) {
   });
   const frameRow = h("div", { class: "frame-row", hidden: true },
     h("div", { class: "frame-line" }, h("span", { class: "muted", text: "Frame" }), shapes, addButton, clipInput), positionRow, clipStatus);
-  const next = button("Continue to export", { kind: "primary", cls: "phone-export", onclick: () => onExport() });
+  const next = button("Continue to export", { kind: "primary", cls: "narrow-export", onclick: () => onExport() });
   const side = h("aside", { class: "preview-pane", "aria-label": "Preview" },
     h("h2", { text: "Preview" }), playerBox, frameRow,
     h("div", { class: "captions-row" }, capSwitch, tiles),
@@ -216,7 +216,7 @@ export function renderReview(root, { onExport }) {
     saved.replaceChildren(h("span", { class: "orig" }, h("span", { class: "muted", text: "Orig " }), `${fmtPrecise(s.raw_duration)} → `),
       h("strong", { text: `Cut ${fmtPrecise(s.edited_duration, s.raw_duration)}` }));
     restoreAll.disabled = !p.words.some((w) => w.is_deleted) && !p.pauses.some((x) => x.is_deleted);
-    silences.disabled = !p.pauses.some((x) => !x.is_deleted && x.end - x.start >= LONG_PAUSE);
+    silences.disabled = !p.words.some((w) => !w.is_deleted);
     pacing.querySelectorAll(".seg").forEach((b) => b.setAttribute("aria-checked", String(b.dataset.pacing === p.pacing)));
     frameRow.hidden = !p.frame;
     if (p.frame) {

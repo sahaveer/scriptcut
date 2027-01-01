@@ -7,6 +7,7 @@ from fastapi import APIRouter, FastAPI, HTTPException
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
+from scriptcut.engine.retake_detector import detect_retakes, prune_retakes
 from scriptcut.server import files
 from scriptcut.server.routes_projects import check_id, studio_call
 from scriptcut.server.state import CAPTION_PRESETS, Studio
@@ -85,6 +86,26 @@ def build(app: FastAPI) -> APIRouter:
     @r.post("/edit/cut_pauses")
     def cut_pauses(body: CutPausesBody):
         return studio_call(studio.commit, body.revision, lambda m: m.cut_silences(min_duration=body.min_sec))
+
+    @r.post("/edit/clean")
+    def clean(body: CutPausesBody):
+        """Long silences, repeated takes and false starts, in one undo step."""
+        result = {}
+
+        def op(m):
+            cut = lambda items: sum(bool(x.get("is_deleted")) for x in items)
+            words, silences = cut(m.words), cut(m.silences)
+            m.cut_silences(min_duration=body.min_sec)
+            takes = set(detect_retakes(m.words)["flagged_word_ids"])
+            for take in m.detect_repeated_takes():
+                takes.update(take["word_ids"])
+            if takes:
+                prune_retakes(m, sorted(takes))
+            gone = {w["id"] for w in m.words if w.get("is_deleted")}
+            studio.meta["suggestions"] = [s for s in studio.meta.get("suggestions") or []
+                                          if not gone.issuperset(s["word_ids"])]
+            result.update(words=cut(m.words) - words, silences=cut(m.silences) - silences)
+        return {**studio_call(studio.commit, body.revision, op), "cleaned": result}
 
     @r.post("/edit/pacing")
     def pacing(body: PacingBody):
