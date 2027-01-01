@@ -6,7 +6,7 @@ import secrets
 from pathlib import Path
 from typing import Optional
 
-from fastapi import APIRouter, FastAPI, Request
+from fastapi import APIRouter, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -50,6 +50,22 @@ def create_app(paths: Paths, token: str, port: int, extension_entries: Optional[
     def session(request: Request):
         """Tells the page whether it runs on another device, where Explorer and setup are not offered."""
         return {"remote": bool(request.scope.get("scriptcut_remote"))}
+
+    run_id = secrets.token_hex(8)
+
+    @api.get("/restart")
+    def run():
+        """A new id after every start, so a waiting page knows when to reload."""
+        return {"id": run_id}
+
+    @api.post("/restart")
+    def restart():
+        if app.state.jobs.active():
+            raise HTTPException(409, "ScriptCut is still working. Restart it when that has finished.")
+        if not hasattr(app.state, "restart"):
+            raise HTTPException(409, "Close ScriptCut and start it again.")
+        app.state.restart()
+        return {"id": run_id}
 
     app.include_router(api)
     for router in _feature_routers(app):

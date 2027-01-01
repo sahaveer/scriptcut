@@ -25,7 +25,7 @@ BODY_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
 def pc_only(method: str, path: str) -> bool:
     """Things that act on the PC itself stay on the PC."""
-    return (path.startswith("/api/export/folder") or path.endswith("/reveal")
+    return (path.startswith("/api/export/folder") or path == "/api/restart" or path.endswith("/reveal")
             or (path.startswith("/api/setup/") and method != "GET"))
 
 

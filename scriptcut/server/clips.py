@@ -14,6 +14,8 @@ import tempfile
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+from scriptcut.server import encode
+
 PREVIEW_FPS = 30
 PREVIEW_LONG_SIDE = 1280
 
@@ -56,20 +58,19 @@ def build_preview(studio, items: List[Dict[str, Any]], previous: Optional[Dict[s
             first = len(items) - 1 if old else 0
             for n in range(first, len(items)):
                 piece = work / f"piece_{n}.mp4"
-                subprocess.run([
+                encode.run([
                     "ffmpeg", "-y", "-v", "error", "-i", str(sources[n]), "-map", "0:V:0", "-an",
                     "-vf", f"fps={PREVIEW_FPS},scale={width}:{height}:force_original_aspect_ratio=decrease,"
                            f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p,"
                            "tpad=stop=-1:stop_mode=clone",
                     "-frames:v", str(_frames(items, n)), *enc.args, "-video_track_timescale", "15360", str(piece),
-                ], check=True, capture_output=True)
+                ], items[n]["duration"], lambda f, _n=n: report((_n - first + f) / (len(items) - first) * 0.9))
                 pieces.append(piece)
-                report((n - first + 1) / (len(items) - first) * 0.7)
             playlist = work / "pieces.txt"
             playlist.write_text("".join(f"file '{p.resolve().as_posix()}'\n" for p in pieces), encoding="utf-8")
             sound = work / "sound.wav"
             join_source_audio(sources, sound, work, [i["duration"] for i in items])
-            report(0.85)
+            report(0.95)
             part = folder / "preview.part.mp4"
             subprocess.run([
                 "ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(playlist), "-i", str(sound),

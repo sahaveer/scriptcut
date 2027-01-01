@@ -69,6 +69,10 @@ export function renderExport(root, { onBack, onProjects }) {
     saveTo, space, go, bar, step, away, done);
 
   const extras = new Map();
+  // Start with the choices of the last export, unless a switch was touched already.
+  let touched = false;
+  for (const sw of [voice, clean, srt]) sw.addEventListener("click", () => { touched = true; });
+  const remembered = api.get("/api/export/settings").catch(() => ({}));
   let voiceTool = false, voiceKnown = false, chosen = null;
 
   function useChosen() {
@@ -138,10 +142,16 @@ export function renderExport(root, { onBack, onProjects }) {
   }
 
   // Clean voice is optional: when its status is not known, only its own row is missing.
-  api.get("/api/setup/status").then(({ voice: tool }) => {
+  api.get("/api/setup/status").then(async ({ voice: tool }) => {
     if (!tool) return;
     voiceKnown = true;
     voiceTool = tool.ok;
+    if (!touched) {
+      const last = await remembered;
+      if (last.srt !== undefined) set(srt, last.srt);
+      if (last.enhance !== undefined) set(voice, last.enhance);
+      if (last.clean !== undefined) set(clean, last.clean && voiceTool);
+    }
     useChosen();
     offerCleanVoice(tool.size);
     paint();
@@ -200,7 +210,7 @@ export function renderExport(root, { onBack, onProjects }) {
       const pct = Math.round(now.job.progress * 100);
       fill.style.width = `${pct}%`;
       bar.setAttribute("aria-valuenow", String(pct));
-      step.textContent = now.job.step || "";
+      step.textContent = `${pct}% ${now.job.step || ""}`;
     } else if (mine && now.job_id === following || mine && following === null) {
       following = "";
       bar.classList.remove("is-active");

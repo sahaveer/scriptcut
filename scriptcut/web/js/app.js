@@ -1,6 +1,7 @@
 // Setup gate, core workflow and optional steps.
 import { passGate, loadExtensions, orderedSteps, setExtensionStep, updateExtension, flushAll, releaseStep } from "./extensions.js";
 import { createPlayer } from "./player.js";
+import { projectToReopen } from "./restart.js";
 import { api } from "./api.js";
 import { h, button, clear, fmtPrecise, toast } from "./dom.js";
 import { state, subscribe, setProject, setStep, edit, reloadProject, saveStatus } from "./state.js";
@@ -217,7 +218,8 @@ async function boot() {
   modelButton.hidden = state.remote;  // models are managed on the PC
   refreshExport();
   try {
-    const current = await api.get("/api/project?if_open=1");
+    const last = projectToReopen();
+    const current = last ? await api.post(`/api/projects/${last}/open`) : await api.get("/api/project?if_open=1");
     if (!current) return go("add");
     setProject(current);
     go("review");

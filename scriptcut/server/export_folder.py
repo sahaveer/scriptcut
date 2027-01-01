@@ -44,6 +44,26 @@ def known(paths: Paths) -> list[Path]:
     return [paths.exports, *(Path(f) for f in (used if isinstance(used, list) else []) if isinstance(f, str) and f)]
 
 
+SWITCHES = ("enhance", "clean", "srt")
+
+
+def switches(paths: Paths) -> dict:
+    """The sound and captions choices of the last export, if there was one."""
+    try:
+        data = json.loads((paths.runtime / "export_settings.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {k: data[k] for k in SWITCHES if isinstance(data.get(k), bool)} if isinstance(data, dict) else {}
+
+
+def remember(paths: Paths, values: dict) -> None:
+    paths.runtime.mkdir(parents=True, exist_ok=True)
+    target = paths.runtime / "export_settings.json"
+    tmp = target.with_suffix(".tmp")
+    tmp.write_text(json.dumps({k: values[k] for k in SWITCHES if isinstance(values.get(k), bool)}), encoding="utf-8")
+    os.replace(tmp, target)
+
+
 def choose(paths: Paths, folder: str) -> None:
     target = Path(folder)
     try:

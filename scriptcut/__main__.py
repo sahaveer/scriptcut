@@ -2,14 +2,18 @@
 from __future__ import annotations
 
 import argparse
+import os
 import secrets
 import socket
+import subprocess
 import sys
 import threading
+import time
 import webbrowser
 
 BIND_HOST = "127.0.0.1"
 DEFAULT_PORT = 8516
+RESTART = "SCRIPTCUT_RESTART"  # "port:token" from the run before, so the open page keeps working
 
 
 def _in_use(port: int) -> bool:
@@ -90,6 +94,14 @@ def release_instance(handle) -> None:
     handle.close()
 
 
+def _reopen(port: int, seconds: float = 10) -> socket.socket | None:
+    """The same port again after a restart. Windows can hold it for a moment."""
+    deadline = time.monotonic() + seconds
+    while (sock := _exclusive_socket(port)) is None and time.monotonic() < deadline:
+        time.sleep(0.2)
+    return sock
+
+
 def free_port(start: int, tries: int = 50) -> int:
     s = bind_free_port(start, tries)
     port = s.getsockname()[1]
@@ -116,9 +128,12 @@ def main(argv=None) -> int:
     if moved:
         print(f"Windows protects your Documents folder, so ScriptCut saves your work in {moved}.", flush=True)
     paths = config.paths().ensure()
-    sock = bind_free_port(args.port)
+    old_port, _, old_token = os.environ.pop(RESTART, "").partition(":")
+    sock = _reopen(int(old_port)) if old_port.isdigit() and len(old_token) >= 43 else None
+    page_waits = sock is not None
+    sock = sock or bind_free_port(args.port)
     port = sock.getsockname()[1]
-    token = secrets.token_urlsafe(32)
+    token = old_token if page_waits else secrets.token_urlsafe(32)
     url = f"http://{BIND_HOST}:{port}/?t={token}"
     instance = acquire_instance(paths.temp, url, info_dir=paths.runtime)
     if instance is None:
@@ -137,13 +152,24 @@ def main(argv=None) -> int:
         raise
     print(f"ScriptCut is running. If your browser did not open, go to:\n  {url}\nClose this window to stop ScriptCut.",
           flush=True)
-    if not args.no_browser:
+    if not args.no_browser and not page_waits:
         threading.Timer(1.0, lambda: webbrowser.open(url)).start()
-    server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
+    server = uvicorn.Server(uvicorn.Config(app, log_level="warning", timeout_graceful_shutdown=3))
+    follow_up = []
+
+    def restart(command=None) -> None:
+        """Stop, then run `command` (an installer that opens ScriptCut again) or ScriptCut itself."""
+        follow_up[:] = command or [sys.executable, *sys.orig_argv[1:]]
+        threading.Timer(0.3, lambda: setattr(server, "should_exit", True)).start()  # let the answer leave first
+
+    app.state.restart = restart
     try:
         server.run(sockets=[sock])
     finally:
         release_instance(instance)
+    if follow_up:
+        sock.close()
+        subprocess.Popen(follow_up, env={**os.environ, RESTART: f"{port}:{token}"})
     return 0
 
 

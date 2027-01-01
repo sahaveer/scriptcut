@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 import traceback
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -32,6 +33,7 @@ class Jobs:
     def __init__(self, workers: int = 2):
         self._jobs: Dict[str, Dict[str, Any]] = {}
         self._lock = threading.Lock()
+        self._upload_at = float("-inf")
         self._pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="scriptcut-job")
 
     def start(self, kind: str, fn: Callable[[Report], Any]) -> str:
@@ -83,6 +85,14 @@ class Jobs:
         with self._lock:
             job = self._jobs.get(job_id)
             return dict(job, steps_seen=list(job["steps_seen"])) if job else None
+
+    def uploading(self) -> None:
+        self._upload_at = time.monotonic()
+
+    def active(self) -> bool:
+        """Any job is waiting or running, or a file is still arriving."""
+        with self._lock:
+            return time.monotonic() - self._upload_at < 10 or any(j["state"] in ("queued", "running") for j in self._jobs.values())
 
     def busy(self, kind) -> bool:
         """kind: one kind, or a tuple of kinds."""

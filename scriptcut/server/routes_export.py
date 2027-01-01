@@ -116,6 +116,10 @@ def build(app: FastAPI) -> APIRouter:
         export_folder.reset(studio.paths)
         return export_folder.describe(studio.paths)
 
+    @r.get("/export/settings")
+    def last_settings():
+        return export_folder.switches(studio.paths)
+
     @r.get("/export/options")
     def list_options():
         with studio.lock:
@@ -185,6 +189,13 @@ def build(app: FastAPI) -> APIRouter:
             if not model.caption_cues:
                 model.repack_caption_cues()
             srt_text = model.export_srt_content() if body.srt else None
+            last = {**export_folder.switches(studio.paths), "srt": body.srt}
+            if not body.lossless:
+                last.update(enhance=body.enhance_voice, clean=body.clean_voice)
+            try:
+                export_folder.remember(studio.paths, last)
+            except OSError:
+                pass  # the export matters more than remembering its switches
             sources, clips = sources_now()
             frame_canvas, position = studio.frame_canvas(), studio.frame_position
             shaped = bool(studio.meta.get("frame_shape")) or len(clips) > 1

@@ -154,6 +154,7 @@ main[data-view="review"] { flex: 1 1 auto; max-width: none; min-height: 0; paddi
 .progress:not(.is-active) .progress-fill { opacity: .5; }
 .progress-fill { height: 100%; width: 0; background: var(--primary-line); border-radius: inherit; transition: width .3s ease; }
 .progress-step { color: var(--muted); font-size: 14px; min-height: 21px; }
+.progress-count { display: flex; justify-content: space-between; gap: 12px; margin: 8px 0 0; font-variant-numeric: tabular-nums; }
 .progress-card { max-width: 560px; margin: 40px auto; display: grid; gap: 20px; }
 .steplist { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; counter-reset: s; }
 .steplist li { display: flex; align-items: center; gap: 10px; color: var(--muted); }

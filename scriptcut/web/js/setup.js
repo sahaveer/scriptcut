@@ -11,7 +11,8 @@ function row(title, detail, ok) {
 
 export function renderSetup(root, initialStatus, onReady, { manage = false } = {}) {
   let status = initialStatus;
-  let selected = new Set(status.models.filter(m => !m.installed && m.default && !status.models.some(x => x.installed)).map(m => m.id));
+  const wanted = status.wanted_model || status.models.find(m => m.default)?.id;  // the model used before comes first
+  let selected = new Set(status.models.filter(m => m.id === wanted && !m.installed && !status.models.some(x => x.installed)).map(m => m.id));
   let busy = false;
 
   function render() {
@@ -108,7 +109,7 @@ export function renderSetup(root, initialStatus, onReady, { manage = false } = {
         const { job_id } = await api.post("/api/setup/install", { components, models });
         await waitForJob(job_id, job => {
           const progress = Math.round(job.progress * 100);
-          bar.firstChild.style.width = `${progress}%`; bar.setAttribute("aria-valuenow", String(progress)); step.textContent = job.step || "";
+          bar.firstChild.style.width = `${progress}%`; bar.setAttribute("aria-valuenow", String(progress)); step.textContent = `${progress}% ${job.step || ""}`;
         });
         status = await api.get("/api/setup/status");
         selected = new Set([...selected].filter(id => status.models.some(m => m.id === id && !m.installed)));

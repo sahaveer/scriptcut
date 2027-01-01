@@ -79,15 +79,18 @@ class AudioTranscriber:
     def _load_model(self, device: str, compute_type: str):
         from faster_whisper import WhisperModel
         model_source = self.model_source()
+        # The speech engine uses 4 threads by itself. One per processor core is faster, more than that is not.
+        threads = max(4, (os.cpu_count() or 4) // 2) if device == "cpu" else 0
         local_only = os.path.isdir(model_source)
         if not local_only:
-            return WhisperModel(model_source, device=device, compute_type=compute_type,
+            return WhisperModel(model_source, device=device, compute_type=compute_type, cpu_threads=threads,
                                 download_root=str(self.models_dir))
         logger.info(
             "Loading faster-whisper source=%s label=%s on %s (%s, local_only=%s)...",
             model_source, self.model_size, device, compute_type, local_only
         )
-        return WhisperModel(model_source, device=device, compute_type=compute_type, local_files_only=local_only)
+        return WhisperModel(model_source, device=device, compute_type=compute_type, cpu_threads=threads,
+                            local_files_only=local_only)
 
     def _fallback_to_cpu(self, reason: BaseException):
         logger.warning('CUDA path failed (%s); falling back to CPU int8.', reason)

@@ -57,6 +57,13 @@ class Host:
         self.studio: Studio = app.state.studio
         self.paths = app.state.paths
         self.jobs = getattr(app.state, "jobs", None)
+        self._app = app
+
+    def restart(self, command: Optional[List[str]] = None) -> None:
+        """Close ScriptCut and start it again, or run `command` instead (an installer that starts it)."""
+        if not hasattr(self._app.state, "restart"):
+            raise RuntimeError("this ScriptCut cannot restart itself")
+        self._app.state.restart(command)
 
     def _own_url(self, url: str) -> str:
         if not isinstance(url, str) or not url.startswith(f"/ext/{self.extension_id}/"):

@@ -170,6 +170,7 @@ def status(paths: Optional[config.Paths] = None, manifest: Optional[dict] = None
         "model": model,
         "models": models,
         "active_model": active,
+        "wanted_model": preferred if preferred not in installed else None,  # used before, not on this PC now
         "device": device,
         "gpu": gpu,
         "disk_free_gb": round(disk_free_bytes(paths.models) / GIB, 1),

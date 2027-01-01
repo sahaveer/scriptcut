@@ -75,7 +75,7 @@ listens only on `127.0.0.1`, so other devices on your network cannot reach it, a
 uses a new access token.
 
 The packaged ScriptCut (installer or ZIP) sends your email address when you sign in. When it starts, it sends your sign-in
-token, the app version and a random ID for your PC. This shows the developer who uses the app. Running
+token, the app version and a random ID for your PC, and asks for the newest version number. This shows the developer who uses the app. Running
 ScriptCut from this source code needs no sign-in and sends nothing.
 
 The only other network traffic is the one-time downloads above, from
