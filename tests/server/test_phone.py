@@ -54,6 +54,8 @@ def test_pc_only_and_origin(phone, client):
     pair(phone)
     assert phone.get("/api/phone/status").status_code == 403
     assert phone.post("/api/phone/stop").status_code == 403
+    assert phone.get("/api/export/folder").status_code == 403
+    assert phone.post("/api/export/folder/choose").status_code == 403
     assert phone.post("/api/setup/install", json={"components": ["voice"]}).status_code == 403
     assert phone.post(f"/api/exports/{'9' * 32}/reveal").status_code == 403
     assert phone.post("/api/undo", json={"revision": "x"}, headers={"Origin": BASE}).status_code == 403

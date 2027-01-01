@@ -50,16 +50,15 @@ export function renderAdd(root, { onStart, onOpen }) {
   }
 
   input.addEventListener("change", () => take(input.files));
-  const choose = h("label", { for: "file-input", class: "btn btn-primary btn-wide", tabindex: "0", role: "button" });
+  const choose = h("label", { for: "file-input", class: "btn btn-primary btn-wide", tabindex: "0", role: "button", title: "Choose several videos to join them in one project" });
   choose.insertAdjacentHTML("afterbegin", '<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M17 8l-5-5-5 5"/><path d="M12 3v15"/></svg>');
   choose.append(h("span", { text: "Choose file" }));
   choose.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); input.click(); } });
 
   const zone = h("section", { class: "dropzone", "aria-labelledby": "add-h" },
     h("h1", { id: "add-h", text: "Add your recording" }),
-    h("p", { class: "lead", text: "A talking-head video, or just the audio. ScriptCut cuts the pauses and finds repeated takes." }),
     choose, input,
-    h("p", { class: "muted", text: "or drop it here. MP4, MOV, MP3, WAV, M4A. Choose several videos to join them in one project." }));
+    h("p", { class: "muted", text: "or drop it here. MP4, MOV, MP3, WAV, M4A." }));
   zone.addEventListener("dragover", (e) => { e.preventDefault(); zone.classList.add("is-over"); });
   zone.addEventListener("dragleave", () => zone.classList.remove("is-over"));
   zone.addEventListener("drop", (e) => {

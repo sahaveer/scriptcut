@@ -80,6 +80,11 @@ def open_page(browser, server, viewport):
     return page, errors
 
 
+def hide_save_path(page):
+    """The pictures are public: no folder names from the PC that made them."""
+    page.evaluate("() => { const e = document.querySelector('.save-path'); if (e) e.textContent = 'D:\\\\Videos\\\\Finished'; }")
+
+
 def no_horizontal_scroll(page):
     return page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
 
@@ -270,6 +275,7 @@ def test_desktop_video_flow(browser, server):
     page.wait_for_selector("#export-go")
     page.click("#export-go")
     page.get_by_role("button", name="Open folder").wait_for(timeout=LONG)
+    hide_save_path(page)
     page.screenshot(path=str(SHOTS / "desktop-4-export.png"))
     exports = list((server["work"] / "exports").rglob("*.mp4"))
     assert exports and not any(".part" in p.name for p in exports)
@@ -333,6 +339,7 @@ def test_phone_audio_first_flow(browser, server):
     page.wait_for_selector("#export-go")
     assert small_buttons(page) == [], small_buttons(page)
     assert no_horizontal_scroll(page)
+    hide_save_path(page)
     page.screenshot(path=str(SHOTS / "phone-4-export.png"), full_page=True)
     assert not errors, errors
     page.context.close()

@@ -1,8 +1,10 @@
 // Proofread: the transcript on the left, the edited preview on the right.
 import { api, uploadFile, waitForJob } from "./api.js";
 import { h, button, clear, fmtPrecise, toast } from "./dom.js";
-import { state, edit, reloadProject } from "./state.js";
+import { state, edit, reloadProject, setProject } from "./state.js";
+import { openReviewTools } from "./extensions.js";
 import { createTranscript } from "./transcript.js";
+import { createTrim } from "./trim.js";
 import { createPlayer } from "./player.js";
 import { addClip } from "./step_progress.js";
 
@@ -105,25 +107,35 @@ export function renderReview(root, { onExport }) {
     h("h2", { text: "Preview" }), playerBox, frameRow,
     h("div", { class: "captions-row" }, capSwitch, tiles),
     attach, next);
+  const trim = createTrim({
+    onStep: (id, edge, frames) => edit("/api/edit/trim", { word_id: id, edge, frames }),
+    onPlay: (word) => player.playOnly(word.start, word.end),
+  });
+  const trimRow = h("div", { class: "toolbar trim-row" }, trim.el);
+  const mainBar = h("div", { class: "toolbar" }, h("h1", { class: "toolbar-title", text: "Proofreading" }), view, sugToggle, silences);
   root.append(h("section", { class: "review" },
     h("div", { class: "edit-pane" },
-      h("div", { class: "toolbar" }, h("h1", { class: "toolbar-title", text: "Proofreading" }), view, sugToggle, silences),
+      mainBar,
       h("div", { class: "toolbar" },
         h("div", { class: "pacing" }, h("span", { class: "muted", id: "pacing-l", text: "Pacing" }), pacing),
         undoBtn, redoBtn, restoreAll, saved),
+      trimRow,
       sugPanel, transcriptPane),
     side));
-  transcriptPane.append(h("p", { class: "word-hint for-mouse", text: "Click a word to play from it. Right-click cuts or restores. Double-click edits the text." }),
-    h("p", { class: "word-hint for-touch", text: "Tap words to select them, then Cut or Restore. Double-tap to edit the text." }));
-
   const transcript = createTranscript(transcriptPane, {
     onCut: (ids, cut) => edit("/api/edit/cut", { word_ids: ids, cut }),
     onPause: (index, cut) => edit("/api/edit/pause", { pause_index: index, cut }),
     onSeek: (t, play) => player.seekRaw(t, play),
     onFixWord: (id, text) => edit("/api/edit/word_text", { word_id: id, text }),
     onEditStart: () => player.pause(),
-  });
+  }, trim, trimRow);
   const player = createPlayer(playerBox, { onTime: (t) => transcript.setTime(t) });
+
+  const tools = openReviewTools({ api, state, edit, setProject, h, button, toast, player });
+  for (const tool of tools) {
+    mainBar.append(...tool.buttons);
+    sugPanel.after(...tool.panels);
+  }
 
   undoBtn.addEventListener("click", () => edit("/api/undo"));
   redoBtn.addEventListener("click", () => edit("/api/redo"));
@@ -187,8 +199,7 @@ export function renderReview(root, { onExport }) {
       }
     });
     attach.replaceChildren(
-      h("p", { class: "notice-title", text: "Add the matching video when you're on your computer." }),
-      h("p", { class: "muted", text: "Your cuts stay exactly as they are." }),
+      h("p", { class: "notice-title", title: "Your cuts stay exactly as they are", text: "Add the matching video when you're on your computer." }),
       label, input, status);
   }
 
@@ -198,6 +209,7 @@ export function renderReview(root, { onExport }) {
     player.load(p);
     renderSuggestions(p);
     renderAttach(p);
+    for (const tool of tools) tool.update?.(p);
     undoBtn.disabled = !p.can_undo;
     redoBtn.disabled = !p.can_redo;
     const s = p.summary || {};

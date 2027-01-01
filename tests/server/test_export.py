@@ -263,3 +263,112 @@ def test_option_values_and_defaults(option_app):
     assert ran == ["on", "off"]
     r = c.post("/api/export", json={"revision": c.get("/api/project").json()["revision"], "options": {"on": "yes"}})
     assert r.status_code == 422
+
+
+@pytest.mark.parametrize("chosen, body_opts, expected", [
+    ("voice_natural", {}, "voice_natural"),
+    (None, {}, None),
+    ("voice_natural", {"enhance_voice": False}, None),
+    ("voice_df", {}, None),  # Clean voice runs only from its own switch
+])
+def test_export_uses_the_voice_an_extension_chose(make_app_with, monkeypatch, chosen, body_opts, expected):
+    from pathlib import Path
+    from scriptcut.server import files
+    from tests.server.ext_fixtures import Entry
+    from tests.server.helpers import make_project
+    used = []
+
+    def assemble(source, work, cut_list, audio_preset=None, **_):
+        used.append(audio_preset)
+        Path(work).write_bytes(b"cut")
+        return {"encoder": "fake"}
+
+    monkeypatch.setattr("scriptcut.engine.video_assembler.assemble_first_cut", assemble)
+    monkeypatch.setattr("scriptcut.engine.encoders.pick", lambda *a, **k: _Enc())
+    monkeypatch.setattr(files, "probe", lambda p: {"duration": 10.0})
+    c = make_app_with([Entry("optext", lambda host: host.set_export_voice(lambda studio: chosen))])
+    pid = make_project(c.app.state.studio)
+    run_export(c, c.post(f"/api/projects/{pid}/open").json(), **body_opts)
+    assert used == [expected]
+
+
+# ---------- Save to: a folder the user chose ----------
+def choose(c, monkeypatch, folder):
+    monkeypatch.setattr("scriptcut.server.folder_picker.pick", lambda title: folder and str(folder))
+    return c.post("/api/export/folder/choose")
+
+
+def test_save_to_is_remembered_and_can_be_reset(client, app, tmp_path, monkeypatch):
+    own = {"folder": str(app.state.paths.exports), "custom": False}
+    assert client.get("/api/export/folder").json() == own
+    assert choose(client, monkeypatch, None).json() == own                       # Cancel changes nothing
+    mine = tmp_path / "My videos"
+    mine.mkdir()
+    assert choose(client, monkeypatch, mine).json() == {"folder": str(mine), "custom": True}
+    assert client.get("/api/export/folder").json()["folder"] == str(mine)
+    assert list(mine.iterdir()) == []
+    assert choose(client, monkeypatch, tmp_path / "gone").status_code == 409
+    assert client.get("/api/export/folder").json()["folder"] == str(mine)
+    assert client.post("/api/export/folder/reset").json() == own
+
+
+def test_export_into_the_chosen_folder(option_app, tmp_path, monkeypatch):
+    def extra(cut, snapshot, report):
+        out = snapshot["folder"] / "extra.txt"
+        out.write_text("hello", encoding="utf-8")
+        return out
+
+    c, studio, body = option_app([{"key": "extra", "run": extra}])
+    mine = tmp_path / "mine"
+    mine.mkdir()
+    first = run_export(c, body)                                                  # one in ScriptCut's own folder
+    stem = first["filename"][:-len("_v1.mp4")]
+    (mine / f"{stem}_v3.srt").write_text("my own file", encoding="utf-8")
+    choose(c, monkeypatch, mine)
+    res = run_export(c, body)
+    assert res["filename"] == f"{stem}_v4.mp4"
+    assert sorted(f.name for f in mine.iterdir()) == sorted(
+        ["extra.txt", f"{stem}_v3.srt", f"{stem}_v4.mp4", f"{stem}_v4.srt"])
+    assert (mine / f"{stem}_v3.srt").read_text(encoding="utf-8") == "my own file"
+    c.post("/api/export/folder/reset")                                           # all of them still open
+    for export_id in (first["export_id"], res["export_id"], res["outputs"][0]["export_id"]):
+        assert c.get(f"/api/exports/{export_id}/file").status_code == 200
+
+
+def test_missing_save_folder_stops_before_the_export(option_app, tmp_path, monkeypatch):
+    c, _, body = option_app([])
+    mine = tmp_path / "usb"
+    mine.mkdir()
+    choose(c, monkeypatch, mine)
+    mine.rmdir()
+    room = c.get("/api/export/space").json()
+    assert room["fits"] is False and str(mine) in room["message"]
+    r = c.post("/api/export", json={"revision": body["revision"]})
+    assert r.status_code == 409 and "was not found" in r.json()["detail"]
+
+
+def test_project_file_cannot_open_other_folders(option_app, tmp_path):
+    c, studio, body = option_app([])
+    secret = tmp_path / "secret.txt"
+    secret.write_text("x", encoding="utf-8")
+    studio.set_project_meta(studio.active_id, exports={"8" * 32: str(secret)})
+    assert c.get(f"/api/exports/{'8' * 32}/file").status_code == 404
+
+
+def test_clean_voice_uses_a_copy_already_on_the_pc(tmp_path, monkeypatch):
+    from scriptcut import config
+    release = config.load_setup_manifest()["voice"]["files"][0]
+    have = tmp_path / "have"
+    have.mkdir()
+    monkeypatch.setenv("PATH", str(have))
+    assert config.voice_cleaner(tmp_path) is None
+    exe = have / release["name"]
+    exe.write_bytes(b"another version")
+    assert config.voice_cleaner(tmp_path) is None
+    with exe.open("wb") as f:
+        f.truncate(release["size"])
+    assert config.voice_cleaner(tmp_path) == exe
+    own = tmp_path / "deepfilter" / "deep-filter.exe"
+    own.parent.mkdir()
+    own.write_bytes(b"x")
+    assert config.voice_cleaner(tmp_path) == own

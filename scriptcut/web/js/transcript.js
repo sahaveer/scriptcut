@@ -7,7 +7,11 @@ import { icon } from "./icons.js";
 const SENTENCE_END = /[.?!…]["')\]]?$/;
 const MIN_CHIP = 0.4; // seconds; shorter gaps are normal speech rhythm
 
-export function createTranscript(root, handlers) {
+// Here the selection bar sits at the bottom of the screen and also holds the trim buttons (same query in app.css).
+const COMPACT = window.matchMedia("(max-width: 760px), (pointer: coarse)");
+
+// trim: {el, show(word)}, optional. trimHome: its place in the toolbar.
+export function createTranscript(root, handlers, trim, trimHome) {
   const body = h("div", { class: "transcript-body", tabindex: "0", "aria-label": "Transcript" });
   const bar = h("div", { class: "selbar", role: "toolbar", "aria-label": "Selected words", hidden: true });
   root.append(body, bar);
@@ -19,9 +23,14 @@ export function createTranscript(root, handlers) {
   let sel = [];              // selected ids
   let drag = null;           // {anchor, moved, pointerType}
   let selPause = null;       // pause picked by touch
+  let picked = null;         // the word clicked last: the trim buttons move its edges
+  let projectId = null;
+  let barKey = "";
   let playingEl = null;
   let editor = null;         // {id, el, input, saving}
   let keptOnly = false;
+
+  const hasChip = (p) => p.end - p.start >= MIN_CHIP;
 
   function pauseChip(p) {
     const chip = h("button", { type: "button", class: "pause", "data-pause": String(p.index) });
@@ -32,9 +41,10 @@ export function createTranscript(root, handlers) {
   function paintPause(item) {
     const { pause, el } = item;
     const cut = !!pause.is_deleted;
-    if (item.cut === cut) return;
-    item.cut = cut;
     const length = `${(pause.end - pause.start).toFixed(1)}s`;
+    if (item.cut === cut && item.length === length) return;
+    item.cut = cut;
+    item.length = length;
     el.classList.toggle("is-cut", cut);
     el.innerHTML = icon(cut ? "scissors" : "pause");
     el.append(h("span", { text: length }));
@@ -47,7 +57,7 @@ export function createTranscript(root, handlers) {
     order = [];
     byId = new Map();
     pauseEls = new Map();
-    const pauses = project.pauses.filter((p) => p.end - p.start >= MIN_CHIP).sort((a, b) => a.start - b.start);
+    const pauses = project.pauses.filter(hasChip).sort((a, b) => a.start - b.start);
     let pi = 0;
     let para = h("p", { class: "para" });
     let prev = null;
@@ -80,7 +90,9 @@ export function createTranscript(root, handlers) {
   }
 
   function render(project) {
-    const sig = `${project.project_id}:${project.words.length}:${project.pauses.length}`;
+    if (project.project_id !== projectId) { projectId = project.project_id; picked = null; }
+    const chips = project.pauses.filter(hasChip).map((p) => p.index).join();
+    const sig = `${project.project_id}:${project.words.length}:${chips}`;
     if (sig !== signature) {
       signature = sig;
       build(project);
@@ -105,26 +117,47 @@ export function createTranscript(root, handlers) {
   function paintSelection() {
     body.querySelectorAll(".is-sel").forEach((el) => el.classList.remove("is-sel"));
     for (const id of sel) byId.get(id)?.el.classList.add("is-sel");
-    const picked = selPause === null ? null : pauseEls.get(selPause);
-    picked?.el.classList.add("is-sel");
-    const last = picked?.el || byId.get(sel[sel.length - 1])?.el;
-    if (!last || drag) { bar.hidden = true; return; }
-    const cuts = picked ? [picked.cut] : sel.map(isCut);
-    bar.replaceChildren(
-      ...[cuts.includes(false) && button("Cut", { kind: "primary", icon: "scissors", onclick: () => act(true) }),
-        cuts.includes(true) && button("Restore", { kind: cuts.includes(false) ? "secondary" : "primary", icon: "restore", onclick: () => act(false) }),
-        button("Play", { icon: "play", onclick: () => handlers.onSeek((picked ? picked.pause : byId.get(sel[0]).word).start, true) }),
-        sel.length === 1 && button("Edit text", { icon: "pencil", onclick: () => editWord(sel[0]) }),
-        button("", { kind: "ghost", icon: "x", title: "Clear selection", cls: "btn-icon", onclick: clearSelection })].filter(Boolean));
+    const chip = selPause === null ? null : pauseEls.get(selPause);
+    chip?.el.classList.add("is-sel");
+    const nothing = !sel.length && !chip;
+    body.querySelector(".is-picked")?.classList.remove("is-picked");
+    if (nothing) byId.get(picked)?.el.classList.add("is-picked");
+    trim?.show(byId.get(nothing ? picked : sel.length === 1 ? sel[0] : null)?.word || null);
+    const last = chip?.el || byId.get(sel[sel.length - 1])?.el;
+    if (!last || drag) { bar.hidden = true; barKey = ""; placeTrim(trimHome); return; }
+    const cuts = chip ? [chip.cut] : sel.map(isCut);
+    const trimHere = !!trim && COMPACT.matches && sel.length === 1;
+    const key = [trimHere, selPause, sel, cuts].join("|");
+    if (key !== barKey) {  // quick taps on the trim buttons must not rebuild them
+      fillBar(chip, cuts, trimHere);
+      // The taller bar can cover the word. Wait for a possible second tap, so a double tap still hits the same word.
+      if (trimHere) setTimeout(() => { if (barKey === key) last.scrollIntoView({ block: "nearest", behavior: "smooth" }); }, 400);
+    }
+    barKey = key;
     bar.hidden = false;
     const r = last.getBoundingClientRect(), base = root.getBoundingClientRect();
     bar.style.top = `${r.bottom - base.top + root.scrollTop + 6}px`;
     bar.style.left = `${Math.max(8, Math.min(r.left - base.left, base.width - bar.offsetWidth - 8))}px`;
   }
 
+  // Moving a button drops its keyboard focus, so move only when the place changes.
+  function placeTrim(home) { if (trim && trim.el.parentNode !== home) home.append(trim.el); }
+
+  function fillBar(chip, cuts, trimHere) {
+    if (!trimHere) placeTrim(trimHome);
+    bar.replaceChildren(
+      ...[trimHere && trim.el,
+        cuts.includes(false) && button("Cut", { kind: "primary", icon: "scissors", onclick: () => act(true) }),
+        cuts.includes(true) && button("Restore", { kind: cuts.includes(false) ? "secondary" : "primary", icon: "restore", onclick: () => act(false) }),
+        button("Play", { icon: "play", onclick: () => handlers.onSeek((chip ? pauseEls.get(selPause).pause : byId.get(sel[0]).word).start, true) }),
+        sel.length === 1 && button("Edit text", { icon: "pencil", onclick: () => editWord(sel[0]) }),
+        button("", { kind: "ghost", icon: "x", title: "Clear selection", cls: "btn-icon", onclick: clearSelection })].filter(Boolean));
+  }
+
   function select(a, b) {
     const i = order.indexOf(a), j = order.indexOf(b);
     selPause = null;
+    picked = null;
     sel = order.slice(Math.min(i, j), Math.max(i, j) + 1).filter((id) => !keptOnly || !isCut(id));
     paintSelection();
   }
@@ -214,7 +247,11 @@ export function createTranscript(root, handlers) {
     const { anchor, moved } = drag;
     drag = null;
     if (moved) paintSelection();
-    else if (byId.has(anchor)) handlers.onSeek(byId.get(anchor).word.start, true);
+    else if (byId.has(anchor)) {
+      picked = anchor;
+      paintSelection();
+      handlers.onSeek(byId.get(anchor).word.start, true);
+    }
   });
   window.addEventListener("pointercancel", () => { drag = null; });
 
@@ -228,7 +265,7 @@ export function createTranscript(root, handlers) {
       selPause = selPause === chip ? null : chip;
       paintSelection();
     } else if (touch && id !== null) {  // each tap adds a word to the selection or takes it out
-      selPause = null;
+      selPause = picked = null;
       sel = sel.includes(id) ? sel.filter((x) => x !== id) : [...sel, id].sort((a, b) => order.indexOf(a) - order.indexOf(b));
       if (sel.length) handlers.onSeek(byId.get(id).word.start, false);
       paintSelection();

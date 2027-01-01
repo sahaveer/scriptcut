@@ -164,7 +164,7 @@ def harmonize_words_with_acoustic_silences(words: List[Dict[str, Any]], acoustic
 
     - Resolves words spanning across large acoustic pauses.
 
-    Enforces strict chronological monotonicity and preserves word identities.
+    Preserve hand-set times even when two locked words already overlap.
 
     """
 
@@ -196,6 +196,8 @@ def harmonize_words_with_acoustic_silences(words: List[Dict[str, Any]], acoustic
 
         for idx, w in enumerate(sorted_words):
 
+            if w.get("timing_locked"):
+                continue
             w_st = float(w["start"])
 
             w_en = float(w["end"])
@@ -282,24 +284,29 @@ def harmonize_words_with_acoustic_silences(words: List[Dict[str, Any]], acoustic
 
 
 
-    # Enforce chronological monotonicity across adjacent words
+    # Never manufacture space by moving a hand edit. If a conflict cannot
+    # be resolved without losing a word, leave the existing overlap intact.
+    for i, (left, right) in enumerate(zip(sorted_words, sorted_words[1:])):
+        if left["end"] <= right["start"]:
+            continue
+        if left.get("timing_locked"):
+            if not right.get("timing_locked") and right["end"] - left["end"] >= 0.04 - 1e-9:
+                right["start"] = left["end"]
+            continue
 
-    for i in range(len(sorted_words) - 1):
-
-        if sorted_words[i]["end"] > sorted_words[i + 1]["start"]:
-
-            sorted_words[i]["end"] = round(sorted_words[i + 1]["start"], 3)
-
-            if sorted_words[i]["end"] < sorted_words[i]["start"] + 0.04:
-
-                sorted_words[i]["start"] = round(sorted_words[i]["end"] - 0.04, 3)
-
-
+        end = round(right["start"], 3)
+        start = min(left["start"], round(end - 0.04, 3))
+        if i and sorted_words[i - 1].get("timing_locked") and start < sorted_words[i - 1]["end"]:
+            continue
+        left["start"], left["end"] = start, end
 
     return sorted_words
 
 
 
+
+
+MIN_MANUAL_CUT_MS = 15
 
 
 class DriftProjectModel:

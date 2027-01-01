@@ -43,6 +43,8 @@ class _Staging:
         self.caption_renderer: Optional[str] = None
         self.section_handlers: Dict[str, tuple] = {}
         self.gate: Optional[Dict[str, Any]] = None
+        self.review_tools: List[Dict[str, Any]] = []
+        self.export_voice: Optional[Callable[[Studio], Optional[str]]] = None
 
 
 class Host:
@@ -96,6 +98,17 @@ class Host:
         if not isinstance(name, str) or not name or not callable(on_load) or not callable(on_save):
             raise ValueError("a section handler needs a name and two callables")
         self._staging.section_handlers[name] = (on_load, on_save)
+
+    def add_review_tools(self, module_url: str) -> None:
+        """Add buttons to the Proofreading toolbar. The module exports reviewTools(ctx), which returns
+        {buttons: [element], panels: [element], update?(project)}."""
+        self._staging.review_tools.append({"extension": self.extension_id, "module_url": self._own_url(module_url)})
+
+    def set_export_voice(self, choose: Callable[[Studio], Optional[str]]) -> None:
+        """Choose the sound of the open project's export: a name from AUDIO_DSP_PRESETS, or None for the standard."""
+        if not callable(choose):
+            raise ValueError("an export voice needs a callable")
+        self._staging.export_voice = choose
 
     def set_gate(self, module_url: str, is_open: Callable[[], bool]) -> None:
         """Show a screen before the editor. Until `is_open` returns true, the server answers only this
@@ -189,6 +202,8 @@ def _check_conflicts(registry: dict, ext_id: str, staging: _Staging) -> None:
             raise ValueError(f"section name already used: {name}")
     if staging.caption_renderer and registry["caption_renderer"]:
         raise ValueError("a caption renderer is already set")
+    if staging.export_voice and registry["export_voice"]:
+        raise ValueError("an export voice is already set")
     if staging.gate and registry["gate"]:
         raise ValueError("a gate is already set")
 
@@ -205,6 +220,9 @@ def _commit(app: FastAPI, registry: dict, ext_id: str, staging: _Staging) -> Non
         registry["caption_renderer"] = staging.caption_renderer
     if staging.gate:
         registry["gate"] = staging.gate
+    registry["review_tools"].extend(staging.review_tools)
+    if staging.export_voice:
+        registry["export_voice"] = staging.export_voice
     forward = getattr(app.state.studio, "register_section_handler", None)
     for name, (on_load, on_save) in staging.section_handlers.items():
         registry["section_handlers"][name] = {"extension": ext_id, "on_load": on_load, "on_save": on_save}
@@ -235,7 +253,8 @@ def _load_one(app: FastAPI, registry: dict, entry: Any) -> None:
 def load_extensions(app: FastAPI, entries: Optional[list] = None) -> List[dict]:
     """Load extensions into `app`; returns the notices. Real discovery when `entries` is None."""
     registry: Dict[str, Any] = {"steps": [], "export_options": [], "caption_renderer": None,
-                                "notices": [], "section_handlers": {}, "ids": set(), "gate": None}
+                                "notices": [], "section_handlers": {}, "ids": set(), "gate": None,
+                                "review_tools": [], "export_voice": None}
     app.state.extensions = registry
     if entries is None:
         _prepend_once(app.state.paths.extensions)
@@ -262,6 +281,7 @@ def load_extensions(app: FastAPI, entries: Optional[list] = None) -> List[dict]:
             "export_options": [{k: o[k] for k in ("key", "label", "default", "extension")}
                                for o in registry["export_options"]],
             "caption_renderer": registry["caption_renderer"],
+            "review_tools": [dict(t) for t in registry["review_tools"]],
             "gate": gate and {"extension": gate["extension"], "module_url": gate["module_url"],
                               "open": gate_open(gate)},
             "notices": [dict(n) for n in registry["notices"]],

@@ -17,7 +17,8 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def test_no_extensions_keeps_routes_and_empty_registry(client):
     r = client.get("/api/extensions").json()
-    assert r == {"api_version": 1, "steps": [], "export_options": [], "caption_renderer": None, "gate": None, "notices": []}
+    assert r == {"api_version": 1, "steps": [], "export_options": [], "caption_renderer": None, "gate": None,
+                 "review_tools": [], "notices": []}
 
 
 def test_dummy_extension_adds_router_step_option_renderer(make_app_with):
@@ -210,3 +211,30 @@ def test_neutral_check_catches_violations(tmp_path, monkeypatch):
     ok.write_text("class Studio:\n    pass\n", encoding="utf-8")
     assert check_hook_file("ok.py", "tokens") == []
     assert check_hook_file("ok.py", "all") == [("ok.py", "studio")]
+
+
+def test_review_tools_and_export_voice(make_app_with):
+    from tests.server.helpers import make_project
+
+    chosen = []
+
+    def register(host):
+        host.add_static("demo", ROOT / "tests")
+        host.add_review_tools("/ext/demo/tools.js")
+        host.set_export_voice(lambda studio: chosen[0])
+
+    c = make_app_with([Entry("demo", register)])
+    assert c.get("/api/extensions").json()["review_tools"] == [{"extension": "demo", "module_url": "/ext/demo/tools.js"}]
+    studio = c.app.state.studio
+    assert c.get("/api/export/voice").json() == {"preset": None}
+    studio.open(make_project(studio))
+    for value, expected in (("voice_natural", "voice_natural"), (None, None), ("unknown", None)):
+        chosen[:] = [value]
+        assert c.get("/api/export/voice").json() == {"preset": expected}
+    chosen.clear()  # a failing extension leaves the standard sound
+    assert c.get("/api/export/voice").json() == {"preset": None}
+
+
+def test_review_tools_must_be_the_extensions_own(make_app_with):
+    reg = make_app_with([Entry("demo", lambda host: host.add_review_tools("/ext/other/tools.js"))]).get("/api/extensions").json()
+    assert reg["review_tools"] == [] and reg["notices"]

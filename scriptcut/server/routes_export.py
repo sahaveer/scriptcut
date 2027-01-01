@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field, StrictBool
 
 from scriptcut import config, project_format
 
-from scriptcut.server import export_space, files
+from scriptcut.server import export_folder, export_space, files, folder_picker
 from scriptcut.server.jobs import JobError, Jobs
 from scriptcut.server.routes_projects import check_id
 from scriptcut.server.state import Studio
@@ -35,8 +35,9 @@ def reveal_in_explorer(path: Path) -> None:
 
 
 def _next_version(folder: Path, stem: str) -> int:
-    pattern = re.compile(re.escape(stem) + r"_v(\d+)(_lossless)?\.(mp4|mkv)$", re.IGNORECASE)
-    found = [int(m.group(1)) for p in folder.glob(f"{stem}_v*") if (m := pattern.match(p.name))]
+    """Above every version already there, captions files too: the folder may hold the user's own files."""
+    pattern = re.compile(re.escape(stem) + r"_v(\d+)(_[^.]*)?\.(mp4|mkv|srt)$", re.IGNORECASE)
+    found = [int(m.group(1)) for p in folder.iterdir() if (m := pattern.match(p.name))]
     return max(found, default=0) + 1
 
 
@@ -55,7 +56,7 @@ def build(app: FastAPI) -> APIRouter:
     jobs: Jobs = app.state.jobs
     r = APIRouter(prefix="/api")
     current: dict = {}   # the export the bar shows: job_id, project_id, name
-    made_here: dict = {}  # export id -> path, so a finished export opens while another project is open
+    made_here: dict = {}  # export id -> saved_as(), so a finished export opens while another project is open
 
     def export_path(export_id: str) -> Path:
         check_id(export_id)
@@ -63,19 +64,57 @@ def build(app: FastAPI) -> APIRouter:
         if not rel:
             raise HTTPException(404, "Not found")
         path = (studio.paths.exports / rel).resolve()
-        try:
-            path.relative_to(studio.paths.exports.resolve())
-        except ValueError:
+        if not any(path.is_relative_to(f.resolve()) for f in export_folder.known(studio.paths)):
             raise HTTPException(404, "Not found")
         if not path.is_file():
             raise HTTPException(404, "This export was moved or deleted.")
         return path
+
+    def saved_as(path: Path) -> str:
+        """Relative inside ScriptCut's own folder, so that folder can be moved. Otherwise the full path."""
+        path, home = path.resolve(), studio.paths.exports.resolve()
+        return path.relative_to(home).as_posix() if path.is_relative_to(home) else str(path)
 
     def available(option):
         try:
             return option["available"] is None or bool(option["available"](studio))
         except Exception:
             return False
+
+    def chosen_voice() -> str | None:
+        """The sound an extension chose for the open project, if the engine has it."""
+        from scriptcut.engine.audio_mastering import AUDIO_DSP_PRESETS
+        choose = app.state.extensions["export_voice"]
+        try:
+            preset = choose(studio) if choose and studio.active is not None else None
+        except Exception:
+            logging.getLogger(__name__).exception("the export voice could not be read")
+            return None
+        return preset if preset in AUDIO_DSP_PRESETS else None
+
+    @r.get("/export/voice")
+    def voice():
+        with studio.lock:
+            return {"preset": chosen_voice()}
+
+    @r.get("/export/folder")
+    def save_folder():
+        return export_folder.describe(studio.paths)
+
+    @r.post("/export/folder/choose")
+    def choose_folder():
+        try:
+            picked = folder_picker.pick("Save exports to")
+            if picked:
+                export_folder.choose(studio.paths, picked)
+        except (folder_picker.PickerBusy, folder_picker.PickerFailed, export_folder.FolderProblem) as exc:
+            raise HTTPException(409, str(exc))
+        return export_folder.describe(studio.paths)
+
+    @r.post("/export/folder/reset")
+    def reset_folder():
+        export_folder.reset(studio.paths)
+        return export_folder.describe(studio.paths)
 
     @r.get("/export/options")
     def list_options():
@@ -102,7 +141,10 @@ def build(app: FastAPI) -> APIRouter:
             sources, clips = sources_now()
             edited = sum(k["end"] - k["start"] for k in studio.active.compute_keep_segments())
         need = export_space.needed_bytes(sources, edited, clips[-1]["start"] + clips[-1]["duration"], lossless, clean)
-        return export_space.check(studio.paths.exports, need)
+        folder = export_folder.chosen(studio.paths)
+        if folder is not None and not folder.is_dir():
+            return {"fits": False, "message": export_folder.missing(folder)}
+        return export_space.check(folder or studio.paths.exports, need)
 
     @r.get("/export/space")
     def space(lossless: bool = False, clean: bool = False):
@@ -148,6 +190,7 @@ def build(app: FastAPI) -> APIRouter:
             shaped = bool(studio.meta.get("frame_shape")) or len(clips) > 1
             name = studio.meta.get("name") or "video"
             pid = studio.active_id
+            voice_preset = chosen_voice()
             selected = [o for o in app.state.extensions["export_options"]
                         if not body.lossless and body.options.get(o["key"], o["default"]) and available(o)]
             if selected:
@@ -159,8 +202,10 @@ def build(app: FastAPI) -> APIRouter:
                     canvas=dict(width=model.width, height=model.height, fps=model.fps)))
 
         stem = files.safe_name(name + ".mp4")[:-4]
-        folder = studio.paths.exports / stem
-        folder.mkdir(parents=True, exist_ok=True)
+        try:
+            folder = export_folder.for_export(studio.paths, stem)
+        except export_folder.FolderProblem as exc:
+            raise HTTPException(409, str(exc))
 
         def run(report):
             from scriptcut.engine import encoders, framing, lossless_master
@@ -195,6 +240,8 @@ def build(app: FastAPI) -> APIRouter:
             extra = {}
             if body.clean_voice:
                 extra["audio_preset"] = "voice_df"
+            elif body.enhance_voice and voice_preset and voice_preset != "voice_df":  # Clean voice has its own switch
+                extra["audio_preset"] = voice_preset
             if several:
                 extra.update(sources=[str(s) for s in sources], clip_offsets=offsets, clip_lengths=lengths)
             if shaped:
@@ -220,7 +267,7 @@ def build(app: FastAPI) -> APIRouter:
             if srt_text is not None:
                 out.with_suffix(".srt").write_text(srt_text, encoding="utf-8")
             export_id = studio.new_id()
-            rel = made_here[export_id] = out.relative_to(studio.paths.exports).as_posix()
+            rel = made_here[export_id] = saved_as(out)
             with studio.lock:
                 held = studio.meta if studio.active_id == pid else (studio._read_meta(pid) or {})
                 studio.set_project_meta(pid, exports={**(held.get("exports") or {}), export_id: rel})
@@ -242,7 +289,7 @@ def build(app: FastAPI) -> APIRouter:
                         logging.getLogger(__name__).warning("Ignored invalid output from %s", key)
                         continue
                     extra_id = studio.new_id()
-                    extra_rel = path.relative_to(studio.paths.exports.resolve()).as_posix()
+                    extra_rel = saved_as(path)
                     with studio.lock:
                         made_here[extra_id] = extra_rel
                         held = studio.meta if studio.active_id == pid else (studio._read_meta(pid) or {})

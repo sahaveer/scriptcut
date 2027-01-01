@@ -44,6 +44,12 @@ class WordTextBody(Rev):
     text: str = Field(min_length=1, max_length=200)
 
 
+class TrimBody(Rev):
+    word_id: int
+    edge: Literal["start", "end"]
+    frames: int = Field(ge=-60, le=60)
+
+
 class CaptionsBody(Rev):
     enabled: bool
     preset: Literal["bold_pop", "clean", "neon", "bilingual"] = "bold_pop"
@@ -127,6 +133,12 @@ def build(app: FastAPI) -> APIRouter:
             raise HTTPException(422, "Type the word")
         known_words([body.word_id])
         return studio_call(studio.commit, body.revision, lambda m: m.update_word_text(body.word_id, body.text))
+
+    @r.post("/edit/trim")
+    def trim(body: TrimBody):
+        known_words([body.word_id])
+        return studio_call(studio.commit, body.revision,
+                           lambda m: m.nudge_word_boundary(body.word_id, body.edge, body.frames, m.fps or 30.0))
 
     @r.post("/edit/restore_all")
     def restore_all(body: Rev):

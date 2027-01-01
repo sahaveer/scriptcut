@@ -180,9 +180,18 @@ def ffprobe() -> str:
 
 
 def voice_cleaner(tools: Optional[Path] = None) -> Optional[Path]:
-    """The Clean voice tool (DeepFilterNet), or None until the user installs it."""
+    """The Clean voice tool (DeepFilterNet): ScriptCut's own, else the same release already on this PC's PATH.
+
+    None means the user has to install it."""
     exe = (tools or paths().tools) / "deepfilter" / "deep-filter.exe"
-    return exe if exe.is_file() else None
+    if exe.is_file():
+        return exe
+    release = load_setup_manifest()["voice"]["files"][0]
+    for name in ("deep-filter", release["name"]):
+        found = shutil.which(name)
+        if found and Path(found).stat().st_size == release["size"]:
+            return Path(found)
+    return None
 
 
 def ffmpeg_or_name() -> str:

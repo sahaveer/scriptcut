@@ -100,6 +100,50 @@ def test_word_text(opened):
     assert post(client, "/api/edit/word_text", after, word_id=99, text="hi").status_code == 422
 
 
+def times(body, word_id):
+    return next((w["start"], w["end"]) for w in body["words"] if w["id"] == word_id)
+
+
+@pytest.mark.parametrize("edge, frames, expected", [
+    ("start", 1, (0.753, 1.0)), ("start", -5, (0.553, 1.0)), ("end", -1, (0.72, 0.967)), ("end", 1, (0.72, 1.033))])
+def test_trim_moves_one_edge_by_frames(opened, edge, frames, expected):
+    client, _, body = opened
+    after = post(client, "/api/edit/trim", body, word_id=2, edge=edge, frames=frames).json()
+    assert times(after, 2) == expected
+    undone = client.post("/api/undo", json={"revision": after["revision"]}).json()
+    assert times(undone, 2) == (0.72, 1.0)
+
+
+def test_trim_takes_time_from_the_next_word_but_leaves_it_40_ms(opened):
+    client, _, body = opened
+    after = post(client, "/api/edit/trim", body, word_id=2, edge="end", frames=5).json()
+    assert times(after, 2) == (0.72, 1.11) and times(after, 3) == (1.11, 1.15)
+
+
+def test_trim_uses_the_frame_rate_of_the_project(opened):
+    client, studio, body = opened
+    studio.active.fps = 25.0
+    after = post(client, "/api/edit/trim", body, word_id=2, edge="end", frames=-1).json()
+    assert times(after, 2) == (0.72, 0.96)
+
+
+def test_trim_keeps_every_cut(opened):
+    client, _, body = opened
+    body = post(client, "/api/edit/cut", body, word_ids=[3], cut=True).json()
+    body = post(client, "/api/edit/pause", body, pause_index=long_pause(body), cut=True).json()
+    after = post(client, "/api/edit/trim", body, word_id=4, edge="end", frames=5).json()
+    assert flags(after) == flags(body)
+    cut = [p for p in after["pauses"] if p["is_deleted"]]
+    assert [(p["start"], p["end"]) for p in cut] == [(1.767, 3.0)]
+    assert after["summary"]["edited_duration"] > body["summary"]["edited_duration"]
+
+
+def test_trim_bad_input_422(opened):
+    client, _, body = opened
+    for bad in ({"word_id": 99}, {"edge": "middle"}, {"frames": 61}):
+        assert post(client, "/api/edit/trim", body, **{"word_id": 2, "edge": "end", "frames": 1, **bad}).status_code == 422
+
+
 def test_restore_all(opened):
     client, _, body = opened
     body = post(client, "/api/edit/cut", body, word_ids=[1, 2], cut=True).json()

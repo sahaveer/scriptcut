@@ -253,6 +253,31 @@ def run(p, size, viewport, phone):
         return "Redo button, Ctrl+Z, Ctrl+Y all work"
     check(size, S, "Redo / Ctrl+Z / Ctrl+Y", redo)
 
+    def trim_word():
+        w = page.locator(".w:not(.is-cut)").nth(1)
+        if phone:
+            w.tap()
+        else:
+            w.click()
+            page.locator(".play-btn").click()
+        bar, done = page.locator(".trim"), 0
+        for edge in ("start", "end"):
+            shown = f".trim-{edge} output"
+            for b in bar.locator(f".trim-{edge} button").all():
+                before = page.inner_text(shown)
+                b.tap() if phone else b.click()
+                page.wait_for_function("([s, t]) => document.querySelector(s).innerText !== t", arg=[shown, before], timeout=10000)
+                page.keyboard.press("Control+z")
+                page.wait_for_function("([s, t]) => document.querySelector(s).innerText === t", arg=[shown, before], timeout=10000)
+                done += 1
+        bar.get_by_role("button", name="Play this word").click()
+        page.wait_for_function("() => !document.querySelector('.player video').paused", timeout=10000)
+        page.wait_for_function("() => document.querySelector('.player video').paused", timeout=10000)
+        if phone:
+            page.locator(".selbar").get_by_role("button", name="Clear selection").tap()
+        return f"{done} buttons move the edge, Ctrl+Z restores; Play stops at the end of the word"
+    check(size, S, "Trim word", trim_word)
+
     def drag_select():
         ws = page.locator(".w:not(.is-cut)")
         a, z = ws.nth(4).bounding_box(), ws.nth(7).bounding_box()
@@ -419,8 +444,8 @@ def run(p, size, viewport, phone):
     check(size, S, "Play / pause (button, Space)", play_space)
 
     def scrub():
-        page.locator(".scrub").fill("500")
-        page.dispatch_event(".scrub", "input"); page.dispatch_event(".scrub", "change")
+        page.locator(".player .scrub").fill("500")
+        page.dispatch_event(".player .scrub", "input"); page.dispatch_event(".player .scrub", "change")
         time.sleep(0.5)
         t = page.evaluate("document.querySelector('.player video').currentTime")
         assert t > 1, f"currentTime {t}"
@@ -478,7 +503,7 @@ def run(p, size, viewport, phone):
     check(size, S, "Layout", lambda: no_overflow(page))
 
     def toggles():
-        sws = page.locator(".export .switch")
+        sws = page.locator(".export .switch:visible")
         out = []
         for i in range(sws.count()):
             v0 = sws.nth(i).get_attribute("aria-checked")

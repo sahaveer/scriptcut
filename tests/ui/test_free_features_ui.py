@@ -12,7 +12,7 @@ from scriptcut.server.app import create_app
 from scriptcut.setup import tools
 from tests.server.conftest import TOKEN
 from tests.server.test_free_features import WORDS, media  # noqa: F401  (fixture)
-from tests.ui.test_ui import DESKTOP, PHONE, SHOTS, browser, no_horizontal_scroll, open_page, small_buttons  # noqa: F401
+from tests.ui.test_ui import DESKTOP, PHONE, SHOTS, browser, hide_save_path, no_horizontal_scroll, open_page, small_buttons  # noqa: F401
 
 
 @pytest.fixture(scope="module")
@@ -38,6 +38,9 @@ def server(tmp_path_factory, media):  # noqa: F811
     app = create_app(paths, TOKEN, port=port)
     srv = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
     threading.Thread(target=srv.run, kwargs={"sockets": [sock]}, daemon=True).start()
+    deadline = time.time() + 30
+    while not srv.started and time.time() < deadline:
+        time.sleep(0.05)
     base = f"http://127.0.0.1:{port}"
     yield {"url": f"{base}/?t={TOKEN}", "base": base, "media": media, "app": app}
     app.state.phone.stop()
@@ -86,11 +89,29 @@ def test_shape_clips_and_export(browser, server):  # noqa: F811
     page.click('[data-step="export"]')
     page.wait_for_selector("#export-go:not([disabled])")
     page.wait_for_function("() => document.querySelector('.export-space').textContent.includes('needed')")
-    assert page.is_visible("text=Install") and not page.is_visible(".switch:has-text('Clean voice')")
+    page.wait_for_selector(".clean-setup >> text=Install")
+    assert page.is_visible("text=For a good mic in a quiet room") and page.is_visible(".clean-setup >> text=For echo, fan or street noise")
+    assert not page.is_visible(".switch:has-text('Clean voice')")
     page.click("text=Lossless master")
     assert page.is_visible("text=Your frame shape is not used") and not page.is_visible(".switch:has-text('Enhance')")
     page.click('.export-format >> text=MP4')
+    mine = server["media"].parent / "A long folder name for my finished videos" / "Reels"
+    mine.mkdir(parents=True, exist_ok=True)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("scriptcut.server.folder_picker.pick", lambda title: str(mine))
+        page.click(".save-to >> text=Change")
+        page.wait_for_function("f => document.querySelector('.save-path').textContent === f", arg=str(mine))
+    for size in ({"width": 375, "height": 812}, DESKTOP):
+        page.set_viewport_size(size)
+        card, row = (page.locator(s).bounding_box() for s in (".export.card", ".save-to"))
+        assert no_horizontal_scroll(page) and row["height"] <= 50 and row["x"] + row["width"] <= card["x"] + card["width"]
+        if size["width"] == 375:
+            hide_save_path(page)
+            page.screenshot(path=str(SHOTS / "narrow-4a-export-choices.png"))
+    hide_save_path(page)
     page.screenshot(path=str(SHOTS / "desktop-4a-export-choices.png"))
+    page.click(".save-to >> text=Reset")
+    page.wait_for_selector(".save-to >> text=Reset", state="hidden")
 
     # Minimise: leave the screen, the bar follows, also after a refresh.
     page.click("#export-go")

@@ -38,6 +38,7 @@ export function createPlayer(root, { onTime } = {}) {
   }
 
   let keeps = [], total = 0, cues = [], showCaptions = false, preset = "bold_pop", src = null, watchdog = null;
+  let stopAt = null;  // set while one word plays on its own, cut or not
 
   function inKeep(t) {
     for (let i = 0; i < keeps.length; i++) {
@@ -67,7 +68,7 @@ export function createPlayer(root, { onTime } = {}) {
   }
 
   function skip() {
-    if (!keeps.length) return;
+    if (!keeps.length || stopAt !== null) return;
     const t = media.currentTime;
     const { index, inside } = inKeep(t);
     if (inside) return;
@@ -106,6 +107,7 @@ export function createPlayer(root, { onTime } = {}) {
     watchdog = setInterval(() => { skip(); paint(); }, 120);
   });
   media.addEventListener("pause", () => {
+    stopAt = null;
     playBtn.innerHTML = icon("play");
     playBtn.setAttribute("aria-label", "Play (Space)");
     clearInterval(watchdog);
@@ -114,6 +116,7 @@ export function createPlayer(root, { onTime } = {}) {
   media.addEventListener("seeked", paint);
   playBtn.addEventListener("click", () => toggle());
   seek.addEventListener("input", () => {
+    stopAt = null;
     media.currentTime = rawAt((Number(seek.value) / 1000) * total);
   });
 
@@ -163,7 +166,19 @@ export function createPlayer(root, { onTime } = {}) {
     },
     toggle,
     previewPosition: crop,
+    playOnly(start, end) {
+      stopAt = end;
+      media.currentTime = start;
+      media.play().catch(() => { stopAt = null; });
+      const watch = () => {
+        if (stopAt !== end) return;
+        if (!media.seeking && media.currentTime >= end) media.pause();
+        else requestAnimationFrame(watch);
+      };
+      watch();
+    },
     seekRaw(t, play) {
+      stopAt = null;
       media.currentTime = t;
       if (play) media.play().catch(() => {});
     },

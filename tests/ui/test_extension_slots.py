@@ -30,6 +30,7 @@ def register(host):
     host.add_step("demo", "Demo", "review", "/ext/demo/step.js")
     host.add_export_option("demo_opt", "Demo option", True, lambda *args: None)
     host.set_caption_renderer("/ext/demo/renderer.js")
+    host.add_review_tools("/ext/demo/tools.js")
 """)
     web = package / "web"
     web.mkdir()
@@ -40,6 +41,13 @@ export function render(main, ctx) {
     await new Promise(resolve => setTimeout(resolve, 120));
     window.__left = true;
   }};
+}
+""")
+    (web / "tools.js").write_text("""
+export function reviewTools({ h, button }) {
+  const panel = h("p", {text: "Demo panel", hidden: true});
+  return {buttons: [button("Demo tool", {onclick: () => { panel.hidden = !panel.hidden; }})], panels: [panel],
+    update(project) { window.__toolProject = project.name; }};
 }
 """)
     (web / "renderer.js").write_text("""
@@ -102,6 +110,9 @@ def test_extension_slots(browser, launch):
     page = browser.new_page()
     assert launch(page, True) == ["Projects", "Proofread", "Demo"]
     assert page.evaluate("window.__rendererAttached && window.__time === 0")
+    assert page.evaluate("window.__toolProject") == "Test clip"
+    page.get_by_role("button", name="Demo tool").click()
+    assert page.get_by_text("Demo panel").is_visible()
     page.locator('[data-step="demo"]').click()
     page.get_by_text("Demo page").wait_for()
     assert page.evaluate("window.__flushed && window.__destroyed")

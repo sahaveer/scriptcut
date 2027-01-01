@@ -2,6 +2,8 @@
 // {update?(project), leave?()}. ctx has api, state, edit, subscribe, h, toast,
 // player (createPlayer), go, setProject and reloadProject. A renderer exports
 // attach(frame, player) returning {update(project), time(editedSeconds), flush?(), destroy()}.
+// A review tools module exports reviewTools(ctx) returning {buttons, panels, update?(project)};
+// ctx has api, state, edit, setProject, h, button, toast and player (the open preview).
 // Navigation waits for edits, leave and renderer flush before removing players.
 import { api } from "./api.js";
 import { h, button, clear } from "./dom.js";
@@ -14,9 +16,10 @@ let registry;
 let renderer;
 let activeStep;
 const players = new Set();
+const reviewModules = [];
 
 async function discover() {
-  const {steps, export_options, caption_renderer, notices} = await api.get("/api/extensions");
+  const {steps, export_options, caption_renderer, review_tools, notices} = await api.get("/api/extensions");
   const loaded = [];
   for (const step of steps) {
     try {
@@ -34,6 +37,15 @@ async function discover() {
       renderer = module;
     } catch {
       notices.push({message: "The caption renderer could not load. Using the standard preview."});
+    }
+  }
+  for (const tool of review_tools) {
+    try {
+      const module = await import(own(tool.module_url));
+      if (typeof module.reviewTools !== "function") throw new Error();
+      reviewModules.push(module);
+    } catch {
+      notices.push({message: "Some Proofreading tools could not load. Restart ScriptCut to try again."});
     }
   }
   return {steps: loaded, exportOptions: export_options, renderer, notices};
@@ -75,6 +87,13 @@ export function orderedSteps(core, steps, notices) {
     if (!inserted.has(step)) notices.push({message: `Could not position the ${step.label} step.`});
   }
   return result;
+}
+
+// Adds every extension's tools to an open review. A failing extension never breaks the editor.
+export function openReviewTools(ctx) {
+  return reviewModules.flatMap((module) => {
+    try { return [module.reviewTools(ctx)]; } catch (err) { console.error(err); return []; }
+  });
 }
 
 export function registerPlayer(player, frame) {

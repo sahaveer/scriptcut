@@ -88,3 +88,17 @@ class SilenceHarmonizationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_evening_out_pauses_never_moves_trimmed_words():
+    from scriptcut.engine.drift_schema import harmonize_words_with_acoustic_silences
+    silences = [{"start": 1.0, "end": 2.0, "duration": 1.0}]
+
+    def words(**locked):
+        return [{"id": 1, "word": "hold", "start": 0.5, "end": 1.8, **locked},
+                {"id": 2, "word": "on", "start": 2.1, "end": 2.4}]
+
+    moved = harmonize_words_with_acoustic_silences(words(), silences)
+    assert moved[0]["end"] == 1.02
+    kept = harmonize_words_with_acoustic_silences(words(timing_locked=True), silences)
+    assert (kept[0]["start"], kept[0]["end"]) == (0.5, 1.8)

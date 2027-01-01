@@ -50,8 +50,9 @@ Then add a recording in **Projects** and wait for the AI first cut. **Proofread*
 - Click a word to play from it. A click never cuts.
 - Right-click a word or pause to cut it, or to bring it back.
 - Double-click a word to correct its text.
+- **Trim** moves the start or end of the clicked word by 1 or 5 frames, for example to keep the end of a word that a cut clips.
 - Drag to select several words. Backspace cuts them, Enter restores them.
-- On a touch screen, tap words to select them, then choose Cut or Restore.
+- On a touch screen, tap words to select them, then choose Cut or Restore. Tap one word to trim it.
 
 Under the preview you can also:
 
@@ -62,6 +63,7 @@ Under the preview you can also:
 
 - **Clean voice** removes echo and room noise. It uses DeepFilterNet, a free tool that Export installs when you ask for it (26 MB).
 - **Lossless master** saves every kept frame and sound sample as recorded, in a large MKV file for other editors.
+- Choose where exports are saved with **Save to** on the Export screen. ScriptCut remembers the folder.
 - You can open another project while an export runs. A bar at the bottom shows how far it is.
 
 ### Edit on your phone
